@@ -1,0 +1,136 @@
+drift = "0.3"
+id = "quantum-qec"
+intent = "Verify quantum.qec: Repetition [[d,1,d]] and full two-sector CSS Steane [[7,1,3]] (all 21 weight-1 Pauli errors) syndrome decoding, isolated-scratch external DecodeReply verification, review attestation gate, LogicalErrorRate with deterministic ManualClock latency/throughput, and non-safety-certified boundary."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.qec"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["qec/*.v", "stabilizer/*.v", "noise/*.v", "*.v"]
+
+[cases.repetition-d3-corrects-single-bit-flip]
+at = ["unit"]
+writes = []
+when.operation = "qec_repetition_d3_single"
+when.int_input = 1
+then.ok = true
+then.error_code = ""
+then.status = "converged"
+then.int_output = 1
+then.bool_output = true
+then.bool_secondary = false
+note = "Repetition d=3 bit-flip error on exact qubit 1: status=\"converged\", int_output=weight(1), bool_output=(corr=={1} && residual logical error==false), bool_secondary=is_safety_certified(false)."
+
+[cases.repetition-d5-corrects-weight2-error]
+at = ["unit"]
+writes = []
+when.operation = "qec_repetition_d5_weight2"
+then.ok = true
+then.error_code = ""
+then.status = "converged"
+then.int_output = 2
+then.bool_output = true
+note = "Repetition d=5 weight-2 error on qubits {1, 3}: status=\"converged\", int_output=weight(2), bool_output=(exact correction mask == {1, 3} && residual logical parity == false)."
+
+[cases.steane-713-css-corrects-all-21-single-pauli-errors]
+at = ["unit"]
+writes = []
+when.operation = "qec_steane_all_21_pauli"
+then.ok = true
+then.error_code = ""
+then.int_output = 21
+then.bool_output = true
+note = "Full CSS Steane [[7,1,3]] decoding across BOTH .bit_flip_x and .phase_flip_z sectors covering all 21 weight-1 Pauli errors (7 X + 7 Z + 7 Y=X+Z): int_output=21, bool_output=all 21 zero residual logical error."
+
+[cases.unsupported-sector-rejected]
+at = ["unit"]
+writes = []
+when.operation = "qec_unsupported_sector"
+then.ok = false
+then.error_code = "210709"
+then.category = "unsupported"
+note = "Requesting .phase_flip_z sector on .repetition_bit_flip fails closed with 210709 (unsupported)."
+
+[cases.even-repetition-distance-rejected]
+at = ["unit"]
+writes = []
+when.operation = "qec_even_distance_rejected"
+when.int_input = 4
+then.ok = false
+then.error_code = "210701"
+then.category = "invalid_input"
+note = "Even repetition distance d=4 fails closed with 210701."
+
+[cases.unreviewed-external-decoder-rejected]
+at = ["unit"]
+writes = []
+when.operation = "qec_unreviewed_provider_rejected"
+then.ok = false
+then.error_code = "210703"
+then.category = "conflict"
+note = "External DecoderProviderRef with caller_attests_review=false fails closed with 210703."
+
+[cases.reviewed-external-decoder-verified-and-invoked]
+at = ["unit"]
+writes = []
+when.operation = "qec_reviewed_provider_ok"
+then.ok = true
+then.error_code = ""
+then.status = "converged"
+then.int_output = 2
+then.bool_output = true
+note = "External reviewed DecoderProviderRef returning DecodeReply runs on isolated scratch: verifies invocation count (int_output>=2: smoke-check + decode), status=\"converged\", exact correction & independent logical_flip (bool_output=true)."
+
+[cases.external-decoder-write-then-error-leaves-dst-atomic]
+at = ["unit"]
+writes = []
+when.operation = "qec_provider_error_dst_atomic"
+then.ok = false
+then.error_code = "210707"
+then.category = "unavailable"
+then.bool_output = true
+note = "External adapter that mutates scratch then returns error fails with 210707 leaving caller dst untouched (bool_output=true)."
+
+[cases.incompatible-decoder-for-code-rejected]
+at = ["unit"]
+writes = []
+when.operation = "qec_incompatible_decoder"
+then.ok = false
+then.error_code = "210708"
+then.category = "conflict"
+note = "Built-in .steane_lookup paired with .repetition_bit_flip fails closed with 210708."
+
+[cases.syndrome-dimension-mismatch-atomic]
+at = ["unit"]
+writes = []
+when.operation = "qec_syndrome_dim_mismatch"
+then.ok = false
+then.error_code = "210704"
+then.category = "invalid_input"
+then.bool_output = true
+note = "Syndrome length mismatch fails closed with 210704 leaving nonzero dst untouched (bool_output=true)."
+
+[cases.evaluate-reports-exact-logical-error-rate-ci-and-timing]
+at = ["unit"]
+writes = []
+when.operation = "qec_evaluate_metrics"
+when.int_input = 20
+then.ok = true
+then.error_code = ""
+then.int_output = 20
+then.int_secondary = 2
+then.float_output = 0.1
+then.bool_output = true
+note = "Decoder.evaluate over 20 shots (2 known logical errors) with deterministic ManualClock: int_output=total_shots(20), int_secondary=logical_errors(2), float_output=rate(0.1), bool_output=valid CI & non-NaN timing."
+
+[approval]
+behavior_ref = "dr2b:1a52dbdaea71"
+assurance_ref = "dr2a:e4fe4f72234e"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

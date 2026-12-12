@@ -1,0 +1,133 @@
+drift = "0.3"
+id = "quantum-noise"
+intent = "Verify quantum.noise: CPTP channel completeness and physical action under total-Pauli depolarizing convention, non-CPTP and oversized-tolerance rejection, T2 <= 2*T1 calibration coherence and freshness, numeric Wilson CI endpoints, asymmetric readout matrix inversion and singularity rejection, and numeric linear ZNE intercept."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.noise"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["noise/*.v", "*.v"]
+
+[cases.depolarizing-and-amplitude-damping-cptp-and-action]
+at = ["unit"]
+writes = []
+when.operation = "noise_standard_channels_cptp"
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.int_secondary = 2
+then.float_output = 0.5
+then.bool_output = true
+note = "depolarizing(0.75) (4 Kraus ops) + amplitude_damping(0.5) (2 Kraus ops): checks exact Kraus action (amplitude_damping(0.5) on |1><1| gives P(0)=0.5) and independent Frobenius residual < 1e-12."
+
+[cases.non-cptp-kraus-rejected]
+at = ["unit"]
+writes = []
+when.operation = "noise_non_cptp_kraus"
+then.ok = false
+then.error_code = "210603"
+then.category = "invalid_input"
+note = "Non-CPTP Kraus matrix (scaled 2*I) fails closed with 210603."
+
+[cases.oversized-cptp-tolerance-rejected]
+at = ["unit"]
+writes = []
+when.operation = "noise_oversized_tol_rejected"
+when.float_input = 2.0
+then.ok = false
+then.error_code = "210601"
+then.category = "invalid_input"
+note = "Oversized CPTP tolerance tol=2.0 (> max_cptp_tolerance=1e-3) fails closed with 210601 (blocks zero-matrix bypass)."
+
+[cases.pauli-probability-sum-gt-1-rejected]
+at = ["unit"]
+writes = []
+when.operation = "noise_pauli_sum_invalid"
+then.ok = false
+then.error_code = "210603"
+then.category = "invalid_input"
+note = "Pauli channel with px + py + pz = 1.2 > 1 fails closed with 210603."
+
+[cases.non-finite-channel-param-rejected]
+at = ["unit"]
+writes = []
+when.operation = "noise_nan_param"
+then.ok = false
+then.error_code = "210605"
+then.category = "invalid_input"
+note = "Non-finite NaN parameter fails closed with 210605."
+
+[cases.calibration-t2-gt-2t1-rejected]
+at = ["unit"]
+writes = []
+when.operation = "noise_calibration_t2_violation"
+then.ok = false
+then.error_code = "210604"
+then.category = "invalid_input"
+note = "Calibration with T2 = 250 > 2*T1 = 200 fails closed with 210604."
+
+[cases.calibration-freshness-window]
+at = ["unit"]
+writes = []
+when.operation = "noise_calibration_freshness"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+note = "Calibration freshness window: fresh at +1800s (bool_output=true), stale at +7200s (bool_secondary=false) for max_age_sec=3600."
+
+[cases.wilson-proportion-ci-exact-bounds]
+at = ["unit"]
+writes = []
+when.operation = "noise_wilson_ci"
+when.int_input = 50
+when.int_arg = 100
+then.ok = true
+then.error_code = ""
+then.float_output = 0.5
+then.bool_output = true
+note = "95% Wilson CI for 50/100: float_output=estimate(0.5), bool_output=lower in [0.402, 0.405] & upper in [0.595, 0.598]."
+
+[cases.invalid-sample-count-rejected]
+at = ["unit"]
+writes = []
+when.operation = "noise_invalid_samples"
+when.int_input = 101
+when.int_arg = 100
+then.ok = false
+then.error_code = "210606"
+then.category = "invalid_input"
+note = "Invalid sample count successes=101 > trials=100 fails closed with 210606."
+
+[cases.readout-mitigation-asymmetric-inverse-and-singular]
+at = ["unit"]
+writes = []
+when.operation = "noise_readout_inverse_and_singular"
+then.ok = true
+then.error_code = ""
+then.float_output = 0.6
+then.bool_output = true
+then.bool_secondary = true
+note = "Asymmetric readout inversion: true p1=0.6 with p01=0.05, p10=0.15 => observed = 0.05*0.4 + 0.85*0.6 = 0.53; inverse recovers float_output=0.6 (within 1e-12), condition_factor=1.25 (bool_output=true); singular p01=p10=0.5 fails 210607 (bool_secondary=true)."
+
+[cases.zne-linear-extrapolation-recovers-zero-noise]
+at = ["unit"]
+writes = []
+when.operation = "noise_zne_linear"
+then.ok = true
+then.error_code = ""
+then.float_output = 1.0
+then.bool_output = true
+note = "Linear ZNE from (scale1=1.0, val1=0.80, err1=0.01) and (scale2=3.0, val2=0.40, err2=0.01): recovers exact zero-noise intercept float_output=1.0 and propagated uncertainty (bool_output=true)."
+
+[approval]
+behavior_ref = "dr2b:742f60b92684"
+assurance_ref = "dr2a:bafe8f072cf4"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

@@ -1,0 +1,130 @@
+drift = "0.3"
+id = "quantum-estimate"
+intent = "Verify quantum.estimate: logical resource extraction, three-component error budget validation and monotonicity, below-threshold enforcement, non-inverting conditional intervals (low <= nominal <= high), distance-cap overflow, Floquet vs planar surface code scaling, and honest non-forecast predicate."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.estimate"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["estimate/*.v", "*.v"]
+
+[cases.surface-code-estimate-ordered-interval]
+at = ["unit"]
+writes = []
+when.operation = "estimate_surface_nominal"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+note = "Surface code estimate on 10 logical qubits, 100 T-gates, p=1e-3, p_th=1e-2, budget=1e-2 (logical=4e-3): verifies exact odd code_distance (int_output>=5), finite low <= nominal <= high (bool_output=true), and is_hardware_forecast()==false (bool_secondary=false)."
+
+[cases.extract-logical-resources-counts-t-and-clifford]
+at = ["unit"]
+writes = []
+when.operation = "estimate_extract_logical"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 3
+then.bool_output = true
+note = "extract_logical_resources on 2q circuit (H, CX, H, T, Tdg, RX(0.5)): int_output=t_count(2), int_secondary=clifford_count(3), bool_output=(rotation_count==1 && total_depth>=3)."
+
+[cases.above-threshold-physical-rate-rejected]
+at = ["unit"]
+writes = []
+when.operation = "estimate_above_threshold"
+when.float_input = 0.015
+when.float_arg = 0.01
+then.ok = false
+then.error_code = "210504"
+then.category = "conflict"
+note = "Physical error rate p=0.015 >= p_th=0.01 fails closed with 210504 (conflict)."
+
+[cases.error-budget-sum-exceeds-total-rejected]
+at = ["unit"]
+writes = []
+when.operation = "estimate_budget_sum_exceeds_total"
+then.ok = false
+then.error_code = "210503"
+then.category = "invalid_input"
+note = "ErrorBudget with logical + t_states + rotations > total fails closed with 210503."
+
+[cases.unset-qec-scheme-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "estimate_unset_scheme"
+then.ok = false
+then.error_code = "210501"
+then.category = "invalid_input"
+note = "Unset QecScheme.unset fails closed with 210501."
+
+[cases.monotonic-in-physical-error-rate]
+at = ["unit"]
+writes = []
+when.operation = "estimate_monotonic_error_rate"
+when.float_input = 0.0005
+when.float_arg = 0.005
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+note = "Higher physical error rate p2=0.005 > p1=0.0005 strictly increases code_distance & physical_qubits (bool_output=d2 > d1 && q2 > q1, int_output=d2 - d1 > 0 verified positive via bool_secondary=true)."
+
+[cases.monotonic-in-all-three-error-budget-components]
+at = ["unit"]
+writes = []
+when.operation = "estimate_monotonic_budget"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+note = "Tightening logical, t_states, and rotations budgets each increases or preserves resources (bool_output=all three budget components influence total physical qubits/T-states monotonically)."
+
+[cases.near-threshold-sensitivity-never-inverts]
+at = ["unit"]
+writes = []
+when.operation = "estimate_near_threshold_no_invert"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+note = "Near-threshold p = 0.999 * p_th with delta = 0.1 still satisfies strictly finite low <= nominal <= high (no p_high inversion)."
+
+[cases.non-finite-assumption-rejected]
+at = ["unit"]
+writes = []
+when.operation = "estimate_nan_assumption"
+then.ok = false
+then.error_code = "210505"
+then.category = "invalid_input"
+note = "Non-finite NaN assumption parameter fails closed with 210505."
+
+[cases.distance-ceiling-exceeded-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "estimate_distance_limit_exceeded"
+then.ok = false
+then.error_code = "210506"
+then.category = "limit_exceeded"
+note = "Required distance exceeding max_code_distance (p extremely close to p_th with tiny logical budget) fails closed with 210506."
+
+[cases.floquet-scheme-and-assumptions-version-preserved]
+at = ["unit"]
+writes = []
+when.operation = "estimate_floquet_version"
+when.text_arg = "qest-2026-v1"
+then.ok = true
+then.error_code = ""
+then.text_output = "qest-2026-v1"
+then.bool_output = true
+note = "Floquet honeycomb scheme uses 4*d^2 physical qubits/logical (2x planar surface code at same d) and preserves assumptions version."
+
+[approval]
+behavior_ref = "dr2b:55e4762c62c8"
+assurance_ref = "dr2a:590a41996af2"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

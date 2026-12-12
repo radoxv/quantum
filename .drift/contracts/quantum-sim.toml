@@ -1,0 +1,143 @@
+drift = "0.3"
+id = "quantum-sim"
+intent = "Verify quantum.sim: Bell, GHZ, and asymmetric endianness oracles, Born sampling balance, compensated and linalg tensor norm parity, density-matrix noisy entries/trace/Hermiticity, exponential RAM budget fail-closed and fallback, invalid shots, and honest classical-simulation predicate."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.sim"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["sim/*.v", "noise/*.v", "*.v"]
+
+[cases.bell-and-endianness-statevector-exact]
+at = ["unit"]
+writes = []
+when.operation = "sim_bell_statevector"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+then.bool_secondary = true
+note = "Bell |Phi+> + asymmetric X(0) endianness check: verifies exact signed amplitudes (1/sqrt(2) at |00>,|11>), X(0)|00> = |01> (basis index 1, LSB=qubit 0), bool_output=amplitudes & norm exact, bool_secondary=is_classical_simulation(true)."
+
+[cases.ghz-3q-seeded-sampling-balanced]
+at = ["unit"]
+writes = []
+when.operation = "sim_ghz_sample"
+when.int_input = 512
+when.int_arg = 42
+then.ok = true
+then.error_code = ""
+then.int_output = 512
+then.bool_output = true
+note = "3-qubit GHZ (|000>+|111>)/sqrt(2) seeded sampling (512 shots, seed=42): int_output=count(0)+count(7)(512), bool_output=both count(0)>180 and count(7)>180 (non-degenerate balanced branches)."
+
+[cases.statevector-budget-one-byte-short-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "sim_budget_fail_closed"
+when.int_input = 6
+when.int_limit = 1023
+then.ok = false
+then.error_code = "210203"
+then.category = "limit_exceeded"
+then.int_output = 1024
+note = "Exact RAM budget boundary: 6-qubit statevector needs 64*16=1024 bytes; max_memory_bytes=1023 fails 210203."
+
+[cases.simulator-fallback-recommends-provider]
+at = ["unit"]
+writes = []
+when.operation = "sim_fallback_recommend_provider"
+when.int_input = 6
+when.int_limit = 128
+then.ok = false
+then.error_code = "210204"
+then.category = "unavailable"
+then.bool_output = true
+note = "Under FallbackPolicy.recommend_provider, check_budget reports fits=false/recommend_provider=true (bool_output=true) and sample fails with 210204 (err_fallback_required)."
+
+[cases.density-matrix-depolarizing-exact-maximally-mixed]
+at = ["unit"]
+writes = []
+when.operation = "sim_density_depolarizing"
+when.float_input = 0.75
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+then.float_output = 0.5
+note = "DensityMatrix |0><0| under depolarizing(0.75) (total Pauli convention) yields exact I/2: P(0)=0.5, P(1)=0.5, purity=0.5, Tr=1, Hermitian (bool_output=all exact within 1e-12, float_output=0.5)."
+
+[cases.density-matrix-4n-budget-exceeded]
+at = ["unit"]
+writes = []
+when.operation = "sim_density_budget_exceeded"
+when.int_input = 4
+when.int_limit = 4095
+then.ok = false
+then.error_code = "210203"
+then.category = "limit_exceeded"
+then.int_output = 4096
+note = "4-qubit DensityMatrix requires 4^4 * 16 = 4096 bytes; max_memory_bytes=4095 fails 210203."
+
+[cases.probabilities-into-undersized-dst-atomic]
+at = ["unit"]
+writes = []
+when.operation = "sim_probs_into_too_small"
+when.int_limit = 2
+then.ok = false
+then.error_code = "210207"
+then.category = "invalid_input"
+then.bool_output = true
+note = "probabilities_into into undersized dst (len=2 < dim=4) fails 210207 leaving sentinel values untouched (bool_output=true)."
+
+[cases.tensor-export-shape-and-linalg-l2-norm]
+at = ["unit"]
+writes = []
+when.operation = "sim_tensor_norm_parity"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 4
+then.int_secondary = 2
+note = "to_tensor() exports shape [4, 2] row-major [re, im] and tensor_l2_norm() via linalg.vector_norm equals 1.0 (bool_output=true, int_output=4)."
+
+[cases.unset-simulator-config-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "sim_unset_config"
+then.ok = false
+then.error_code = "210201"
+then.category = "invalid_input"
+note = "Zero SimulatorConfig{} fails validate() closed with 210201."
+
+[cases.invalid-shots-rejected]
+at = ["unit"]
+writes = []
+when.operation = "sim_invalid_shots"
+when.int_input = 0
+then.ok = false
+then.error_code = "210210"
+then.category = "invalid_input"
+note = "Shots <= 0 or > max_shots fails closed with 210210 (err_invalid_shots)."
+
+[cases.classical-width-over-64-rejected]
+at = ["unit"]
+writes = []
+when.operation = "sim_cbits_over_64"
+when.int_input = 65
+then.ok = false
+then.error_code = "210203"
+then.category = "limit_exceeded"
+note = "Circuit with > 64 classical bits fails closed before sampling (210203)."
+
+[approval]
+behavior_ref = "dr2b:ad22252311c1"
+assurance_ref = "dr2a:f21fe74cb977"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

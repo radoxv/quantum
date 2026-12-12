@@ -1,0 +1,139 @@
+drift = "0.3"
+id = "quantum-stabilizer"
+intent = "Verify quantum.stabilizer: bit-packed Aaronson-Gottesman CHP Clifford Tableau deterministic phase-sensitive outcomes and balanced Bell/GHZ sampling, O(n) PauliFrame exact support propagation, Detector/Syndrome BitSet mapping, and fail-closed non-Clifford and non-Z basis rejection."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.stabilizer"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["stabilizer/*.v", "*.v"]
+
+[cases.tableau-bell-balanced-and-commuting]
+at = ["unit"]
+writes = []
+when.operation = "stab_bell_sample"
+when.int_input = 256
+when.int_arg = 77
+then.ok = true
+then.error_code = ""
+then.int_output = 256
+then.bool_output = true
+then.bool_secondary = true
+note = "Bell sampling (256 shots, seed=77): int_output=count(00)+count(11)(256), bool_output=both count(00)>80 and count(11)>80 (rules out all-zero stub), bool_secondary=commutation invariant."
+
+[cases.tableau-phase-sensitive-deterministic-oracle]
+at = ["unit"]
+writes = []
+when.operation = "stab_phase_deterministic"
+when.int_input = 32
+then.ok = true
+then.error_code = ""
+then.int_output = 32
+then.bool_output = true
+note = "Phase-sensitive deterministic Clifford oracle: H; Z; H |0> = |1> (100% deterministic 1) AND H; S; S; H |0> = |1>. int_output=sum of outcomes across 32 shots (32), bool_output=matches independent StateVector oracle."
+
+[cases.tableau-ghz-4q-correlation]
+at = ["unit"]
+writes = []
+when.operation = "stab_ghz_4q"
+when.int_input = 128
+when.int_arg = 19
+then.ok = true
+then.error_code = ""
+then.int_output = 128
+then.bool_output = true
+note = "4-qubit GHZ sampling (128 shots, seed=19): int_output=count(0000)+count(1111)(128), bool_output=both branches > 35."
+
+[cases.non-clifford-t-gate-rejected-atomic]
+at = ["unit"]
+writes = []
+when.operation = "stab_reject_t_gate"
+then.ok = false
+then.error_code = "210303"
+then.category = "unsupported"
+then.bool_output = true
+note = "Circuit containing non-Clifford T gate after valid H fails closed with 210303 BEFORE mutating tableau (bool_output=state unchanged)."
+
+[cases.non-clifford-rx-gate-rejected]
+at = ["unit"]
+writes = []
+when.operation = "stab_reject_rx_gate"
+then.ok = false
+then.error_code = "210303"
+then.category = "unsupported"
+note = "Non-Clifford RX(0.3) fails closed with 210303."
+
+[cases.non-z-measurement-basis-rejected]
+at = ["unit"]
+writes = []
+when.operation = "stab_reject_x_basis_measure"
+then.ok = false
+then.error_code = "210309"
+then.category = "unsupported"
+then.bool_output = true
+note = "Non-Z basis measurement (measure_in_basis(..., .x)) fails closed with 210309 without mutating tableau."
+
+[cases.pauli-frame-exact-support-propagation]
+at = ["unit"]
+writes = []
+when.operation = "stab_pauli_frame_propagation"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 1
+then.bool_output = true
+note = "PauliFrame exact support test: X on q0 -> CX(0,1) gives X0 X1; H on q1 maps X1 -> Z1, leaving X0 Z1. int_output=x_weight(1), int_secondary=z_weight(1), bool_output=(flip(0)==true && flip(1)==false)."
+
+[cases.detector-parity-and-syndrome-bitset]
+at = ["unit"]
+writes = []
+when.operation = "stab_detector_syndrome"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+note = "Detector parity over classical bits [0, 1] on Bell+X(1) circuit always triggers (weight=1 across shots) and copy_bits_into overwrites nonzero dst atomically (bool_output=true)."
+
+[cases.invalid-or-duplicate-detector-rejected]
+at = ["unit"]
+writes = []
+when.operation = "stab_empty_detector"
+then.ok = false
+then.error_code = "210307"
+then.category = "invalid_input"
+note = "Detector with duplicate target [0, 0] or empty targets fails closed with 210307."
+
+[cases.tableau-limit-exceeded-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "stab_limit_exceeded"
+when.int_input = 16
+when.int_limit = 8
+then.ok = false
+then.error_code = "210305"
+then.category = "limit_exceeded"
+note = "Exceeding TableauLimits.max_qubits fails closed with 210305."
+
+[cases.deterministic-seed-reproducibility]
+at = ["unit"]
+writes = []
+when.operation = "stab_seed_reproducible"
+when.int_input = 64
+when.int_arg = 1234
+then.ok = true
+then.error_code = ""
+then.int_output = 64
+then.bool_output = true
+note = "Identical (seed, algo) reproduces exact bit-for-bit measurement sequences across independent runs (bool_output=true, int_output=64)."
+
+[approval]
+behavior_ref = "dr2b:313e19f5e5b9"
+assurance_ref = "dr2a:59f33b4f7fdc"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

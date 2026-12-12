@@ -1,0 +1,136 @@
+drift = "0.3"
+id = "quantum-core"
+intent = "Verify root module quantum: circuit-scoped handles, multi-qubit distinctness, exact single-qubit unitary matrices, QASM-valid register layout, non-finite angle rejection, atomic copy_ops_into, and honest non-hardware boundary."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["*.v"]
+
+[cases.bell-circuit-validates-and-depth]
+at = ["unit"]
+writes = []
+when.operation = "core_bell_circuit"
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.int_secondary = 3
+then.bool_output = true
+then.bool_secondary = false
+note = "Bell circuit (H, CX, 2x measure): int_output=op_count(4), int_secondary=depth(3), bool_output=is_clifford_only(true), bool_secondary=has_physical_qubit_hardware(false)."
+
+[cases.cross-circuit-qubit-handle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "core_cross_circuit_handle"
+then.ok = false
+then.error_code = "210004"
+then.category = "conflict"
+then.int_output = 0
+note = "Passing circuit A's QubitId to circuit B fails closed with 210004 leaving B's op_count=0."
+
+[cases.duplicate-control-target-rejected-atomic]
+at = ["unit"]
+writes = []
+when.operation = "core_duplicate_cx_qubit"
+then.ok = false
+then.error_code = "210005"
+then.category = "invalid_input"
+then.int_output = 1
+note = "cx(q0, q0) fails closed with 210005 leaving prior H op intact (int_output=1)."
+
+[cases.non-finite-rotation-angle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "core_nan_angle_rejected"
+then.ok = false
+then.error_code = "210007"
+then.category = "invalid_input"
+note = "rx(q0, NaN) fails closed with 210007 and preserves circuit unchanged."
+
+[cases.zero-circuit-limits-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "core_zero_limits"
+then.ok = false
+then.error_code = "210001"
+then.category = "invalid_input"
+note = "Zero CircuitLimits{} fails validate() closed with 210001."
+
+[cases.op-limit-exceeded-atomic]
+at = ["unit"]
+writes = []
+when.operation = "core_op_limit_exceeded"
+when.int_limit = 2
+then.ok = false
+then.error_code = "210008"
+then.category = "limit_exceeded"
+then.int_output = 2
+note = "Appending past max_ops=2 fails closed with 210008 leaving op_count=2."
+
+[cases.register-layout-and-duplicate-name]
+at = ["unit"]
+writes = []
+when.operation = "core_register_duplicate"
+when.text_arg = "qdata"
+then.ok = false
+then.error_code = "210009"
+then.category = "conflict"
+then.int_output = 1
+then.text_output = "qdata"
+note = "Register layout copy_register_name_into recovers exact ASCII name; duplicate name fails 210009 leaving count=1."
+
+[cases.single-qubit-matrix-analytic-and-unitary]
+at = ["unit"]
+writes = []
+when.operation = "core_single_qubit_analytic_matrix"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 3
+note = "Analytic matrix oracle for H, S, and asymmetric U3(pi/3, pi/4, pi/6): checks exact entries AND U^dag*U = I. float_output=u11.re of H (-0.7071067811865476 rounded/checked), bool_output=all analytic & unitarity residuals < 1e-12."
+
+[cases.copy-ops-into-undersized-dst-atomic]
+at = ["unit"]
+writes = []
+when.operation = "core_copy_ops_too_small"
+when.int_limit = 1
+then.ok = false
+then.error_code = "210010"
+then.category = "invalid_input"
+then.bool_output = true
+note = "copy_ops_into into undersized dst (len=1 < op_count=2) fails 210010 leaving sentinel dst[0].kind unchanged (bool_output=true)."
+
+[cases.clone-independent-id-and-handles]
+at = ["unit"]
+writes = []
+when.operation = "core_clone_independence"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+then.bool_secondary = true
+note = "clone() produces fresh distinct circuit_id (bool_output=true), preserves registers & ops (int_output=2), and rejects original handles."
+
+[cases.qubit-index-out-of-bounds-rejected]
+at = ["unit"]
+writes = []
+when.operation = "core_qubit_oob"
+when.int_input = 5
+then.ok = false
+then.error_code = "210003"
+then.category = "invalid_input"
+note = "Out-of-bounds qubit(5) on 2-qubit circuit fails closed with 210003."
+
+[approval]
+behavior_ref = "dr2b:667c0508b71a"
+assurance_ref = "dr2a:232d1b894d3f"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

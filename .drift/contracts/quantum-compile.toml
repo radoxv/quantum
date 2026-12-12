@@ -1,0 +1,129 @@
+drift = "0.3"
+id = "quantum-compile"
+intent = "Verify quantum.compile: hardware Topology connectivity, bijective Layout tracking, barrier-fenced inverse cancellation and rotation merging, basis gate lowering, shortest-path SWAP routing with StateVector unitary equivalence up to global phase and final_layout, directed edge enforcement, and CostModel evaluation."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.compile"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["compile/*.v", "*.v"]
+
+[cases.cancel-inverses-and-barrier-fence]
+at = ["unit"]
+writes = []
+when.operation = "compile_cancel_inverses"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.int_secondary = 3
+then.bool_output = true
+note = "cancel_inverses eliminates H-H and CX-CX pairs while preserving barrier-separated H-barrier-H. int_output=remaining ops(0) without barrier, int_secondary=remaining ops(3) with barrier."
+
+[cases.merge-rotations-combines-rz]
+at = ["unit"]
+writes = []
+when.operation = "compile_merge_rotations"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.float_output = 1.0
+note = "merge_rotations combines RZ(0.4) + RZ(0.6) -> RZ(1.0) (int_output=1, float_output=1.0)."
+
+[cases.decompose-swap-and-cz-equivalent]
+at = ["unit"]
+writes = []
+when.operation = "compile_decompose_basis"
+then.ok = true
+then.error_code = ""
+then.int_output = 6
+then.bool_output = true
+note = "decompose_to_basis lowers SWAP (3 CX) + CZ (H-CX-H) into Clifford+T: int_output=6 ops, bool_output=all ops in basis AND independent StateVector fidelity == 1.0 within 1e-12."
+
+[cases.route-swaps-on-line-topology-equivalent]
+at = ["unit"]
+writes = []
+when.operation = "compile_route_line_4q"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+then.bool_secondary = true
+note = "route_swaps on 4-qubit line (0-1-2-3) for H(0); CX(0,3); measure(0->c0, 3->c1): int_output=inserted_swaps(2), bool_output=all 2q edges adjacent & final_layout bijective, bool_secondary=independent StateVector fidelity (permuted by final_layout) == 1.0 within 1e-12."
+
+[cases.directed-topology-cx-reversal]
+at = ["unit"]
+writes = []
+when.operation = "compile_directed_cx_reversal"
+then.ok = true
+then.error_code = ""
+then.int_output = 5
+then.bool_output = true
+note = "Directed topology with only edge (0->1) synthesizes CX(1,0) via H-H-CX(0,1)-H-H when H+CX native: int_output=5 ops, bool_output=every 2q gate follows directed edge and StateVector fidelity == 1.0."
+
+[cases.disconnected-topology-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "compile_disconnected_topology"
+then.ok = false
+then.error_code = "210405"
+then.category = "conflict"
+note = "Disconnected topology (no path between q0 and q2) fails closed with 210405."
+
+[cases.non-bijective-layout-rejected]
+at = ["unit"]
+writes = []
+when.operation = "compile_non_bijective_layout"
+then.ok = false
+then.error_code = "210404"
+then.category = "invalid_input"
+note = "Non-bijective Layout [0, 0, 1] fails closed with 210404."
+
+[cases.unsupported-gate-lowering-rejected]
+at = ["unit"]
+writes = []
+when.operation = "compile_unsupported_lowering"
+then.ok = false
+then.error_code = "210406"
+then.category = "unsupported"
+note = "Lowering arbitrary U3 into Clifford+T (no continuous rotations) fails closed with 210406."
+
+[cases.compiled-ops-limit-exceeded]
+at = ["unit"]
+writes = []
+when.operation = "compile_op_limit_exceeded"
+when.int_limit = 2
+then.ok = false
+then.error_code = "210407"
+then.category = "limit_exceeded"
+note = "Expansion exceeding max_compiled_ops=2 fails closed with 210407."
+
+[cases.topology-self-loop-rejected]
+at = ["unit"]
+writes = []
+when.operation = "compile_self_loop_edge"
+then.ok = false
+then.error_code = "210408"
+then.category = "invalid_input"
+note = "Self-loop edge add_edge(1, 1) fails closed with 210408 leaving edge_count unchanged."
+
+[cases.cost-model-exact-arithmetic]
+at = ["unit"]
+writes = []
+when.operation = "compile_cost_model_exact"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.float_output = 13.0
+note = "CostModel.evaluate computes exact weighted total_cost = 1*single + 10*two + 1*depth (float_output=13.0 for H+CX, depth=2)."
+
+[approval]
+behavior_ref = "dr2b:4526f5028e25"
+assurance_ref = "dr2a:0a9d1b6c73cc"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

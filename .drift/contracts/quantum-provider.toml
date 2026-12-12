@@ -1,0 +1,145 @@
+drift = "0.3"
+id = "quantum-provider"
+intent = "Verify quantum.provider: HTTPS and strict TlsPolicy validation and forwarding via ProviderCallEnv, SecretBytes credential forwarding and redaction, capability negotiation, canonical-payload idempotency, definitive rejection rollback vs uncertain-outcome quota retention, context cancellation, best-effort terminal-sticky cancel, corrupt result rejection, and honest delegated-transport boundary."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.provider"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["provider/*.v", "circuitio/*.v", "compile/*.v", "noise/*.v", "*.v"]
+
+[cases.plaintext-http-or-insecure-tls-rejected]
+at = ["unit"]
+writes = []
+when.operation = "provider_plaintext_rejected"
+when.text_arg = "http://qpu.example.test:80/v1/jobs"
+then.ok = false
+then.error_code = "210803"
+then.category = "conflict"
+then.bool_output = true
+note = "Plaintext http:// endpoint or disabled_plaintext_only TlsPolicy fails closed with 210803."
+
+[cases.credentials-and-policy-forwarded-and-redacted]
+at = ["unit"]
+writes = []
+when.operation = "provider_secret_and_env_forwarded"
+when.text_arg = "tok-super-secret-999"
+then.ok = true
+then.error_code = ""
+then.int_output = 20
+then.bool_output = true
+then.bool_secondary = false
+note = "Credentials forwarded via ProviderCallEnv.token.expose (int_output=token_len(20)) & strict TLS forwarded, while Backend.str() never leaks token (bool_output=true) and has_builtin_remote_transport()==false (bool_secondary=false)."
+
+[cases.unsupported-capability-rejected-before-transport]
+at = ["unit"]
+writes = []
+when.operation = "provider_capability_rejected"
+then.ok = false
+then.error_code = "210804"
+then.category = "unsupported"
+then.int_output = 0
+note = "Circuit exceeding backend Capabilities (qubit count or unsupported gate) fails closed with 210804 before transport (int_output=0 calls)."
+
+[cases.idempotent-resubmit-reuses-job-and-quota]
+at = ["unit"]
+writes = []
+when.operation = "provider_idempotent_resubmit"
+when.int_input = 100
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 100
+then.bool_output = true
+note = "Exact canonical replay returns identical JobId with 1 provider call (int_output=1), 100 shots used (int_secondary=100), even when remaining shot quota is 0 (bool_output=true)."
+
+[cases.idempotency-key-conflict-different-circuit-payload]
+at = ["unit"]
+writes = []
+when.operation = "provider_idempotency_conflict"
+when.int_input = 100
+then.ok = false
+then.error_code = "210806"
+then.category = "conflict"
+note = "Same idempotency_key + same shots (100) but DIFFERENT circuit payload fails closed with 210806 (conflict)."
+
+[cases.shot-budget-exceeded-fail-closed]
+at = ["unit"]
+writes = []
+when.operation = "provider_budget_exceeded"
+when.int_input = 500
+when.int_limit = 200
+then.ok = false
+then.error_code = "210805"
+then.category = "limit_exceeded"
+then.int_output = 200
+note = "Submitting 500 shots against shot_budget=200 fails closed with 210805 leaving remaining_shots=200."
+
+[cases.definitive-rejection-rolls-back-quotas]
+at = ["unit"]
+writes = []
+when.operation = "provider_definitive_rejection_rollback"
+when.int_input = 100
+when.int_limit = 500
+then.ok = false
+then.error_code = "210812"
+then.category = "unavailable"
+then.int_output = 500
+then.bool_output = true
+note = "Definitive .rejected_not_executed reply fails with 210812 and atomically restores both shot (int_output=500) and cost quotas (bool_output=true)."
+
+[cases.uncertain-outcome-retains-quota-until-reconciled]
+at = ["unit"]
+writes = []
+when.operation = "provider_unknown_outcome_retains_quota"
+when.int_input = 100
+when.int_limit = 500
+then.ok = false
+then.error_code = "210814"
+then.category = "unavailable"
+then.int_output = 400
+then.int_secondary = 1
+then.bool_output = true
+note = "Uncertain .outcome_unknown reply fails with 210814 and RETAINS shot/cost reservations (int_output=400 remaining, int_secondary=1 tracked) until explicit release_confirmed_rejected restores 500 (bool_output=true)."
+
+[cases.canceled-context-fails-before-transport]
+at = ["unit"]
+writes = []
+when.operation = "provider_canceled_context"
+then.ok = false
+then.error_code = "210807"
+then.category = "canceled"
+then.int_output = 0
+note = "Canceled bctx.Context fails closed with 210807 before provider invocation (int_output=0 calls)."
+
+[cases.best-effort-cancel-preserves-completed-state]
+at = ["unit"]
+writes = []
+when.operation = "provider_cancel_completed_terminal"
+then.ok = true
+then.error_code = ""
+then.status = "completed"
+then.int_output = 0
+then.bool_output = true
+note = "Best-effort cancel on an already completed job polls authoritative status and preserves terminal status=\"completed\" without calling cancel_fn (int_output=0 cancel calls, bool_output=is_terminal)."
+
+[cases.corrupt-result-shot-or-crc-mismatch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "provider_corrupt_result_rejected"
+then.ok = false
+then.error_code = "210811"
+then.category = "corrupt"
+note = "Result with mismatched shot count sum or wrong payload_crc32c fails closed with 210811 (corrupt)."
+
+[approval]
+behavior_ref = "dr2b:649d618d73bf"
+assurance_ref = "dr2a:af64ef5266c6"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z

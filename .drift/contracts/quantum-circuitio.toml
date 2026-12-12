@@ -1,0 +1,146 @@
+drift = "0.3"
+id = "quantum-circuitio"
+intent = "Verify quantum.circuitio (V6 surface quantum.io): independently authored OpenQASM 2.0/3.0 parsing and round-trip, input byte/line limits, semantic error rejection, source-located diagnostics separating unsupported features from syntax errors, QIR profile check vs enforce, and atomic *_into serialization."
+
+[use]
+profile = "quantum-api@1"
+
+[scope]
+surface = "quantum.circuitio"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["circuitio/*.v", "*.v"]
+
+[cases.openqasm3-independent-fixture-and-roundtrip]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_qasm3_roundtrip"
+when.text_arg = "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nbit[2] c;\nh q[1];\ncx q[1], q[0];\nc[0] = measure q[0];\nc[1] = measure q[1];\n"
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.int_secondary = 1
+then.bool_output = true
+note = "Independently authored OpenQASM 3.0 asymmetric Bell+CX(1,0) fixture: verifies exact control=1/target=0 and round-trip op count (int_output=4) + operand equality (bool_output=true)."
+
+[cases.openqasm2-parameterized-fixture-and-roundtrip]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_qasm2_roundtrip"
+when.text_arg = "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[2];\ncreg c[2];\nrx(pi/2) q[0];\ncx q[0], q[1];\nmeasure q[1] -> c[1];\n"
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.bool_output = true
+note = "Independently authored OpenQASM 2.0 fixture with pi/2 rotation: verifies exact angle & operands (int_output=3 ops, bool_output=parsed angle matches pi/2 within 1e-12 and round-trips)."
+
+[cases.unsupported-control-flow-distinct-from-syntax]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_unsupported_control_flow"
+when.text_arg = "OPENQASM 3.0;\nqubit[1] q;\nbit[1] c;\nif (c[0] == 1) { x q[0]; }\n"
+then.ok = false
+then.error_code = "210106"
+then.category = "unsupported"
+then.status = "unsupported_control_flow"
+then.int_output = 4
+then.int_secondary = 1
+note = "Unsupported `if` control flow returns 210106 (unsupported) with exact line=4, column=1, status=\"unsupported_control_flow\"."
+
+[cases.syntax-error-reports-line-and-kind]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_syntax_error"
+when.text_arg = "OPENQASM 3.0;\nqubit[2] q;\nh q[0]\n"
+then.ok = false
+then.error_code = "210105"
+then.category = "invalid_input"
+then.status = "syntax_invalid"
+then.int_output = 3
+note = "Missing semicolon on line 3 returns 210105 (invalid_input) with status=\"syntax_invalid\", int_output=line(3)."
+
+[cases.custom-gate-decl-rejected-unsupported]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_custom_gate_unsupported"
+when.text_arg = "OPENQASM 2.0;\nqreg q[1];\ngate myg a { h a; }\n"
+then.ok = false
+then.error_code = "210106"
+then.category = "unsupported"
+then.status = "unsupported_gate"
+then.int_output = 3
+note = "Custom `gate` declaration returns 210106 (unsupported) with status=\"unsupported_gate\", line=3."
+
+[cases.input-byte-limit-enforced-before-parse]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_input_limit_exceeded"
+when.int_limit = 16
+when.text_arg = "OPENQASM 3.0;\nqubit[2] q;\nh q[0];\ncx q[0], q[1];\n"
+then.ok = false
+then.error_code = "210103"
+then.category = "limit_exceeded"
+note = "Input exceeding max_input_bytes=16 fails closed pre-parse with 210103 (limit_exceeded)."
+
+[cases.semantic-oob-qubit-rejected]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_semantic_oob"
+when.text_arg = "OPENQASM 3.0;\nqubit[2] q;\nh q[5];\n"
+then.ok = false
+then.error_code = "210108"
+then.category = "invalid_input"
+then.status = "semantic_invalid"
+note = "Valid syntax referencing out-of-range qubit q[5] on 2-qubit register fails closed with 210108 (semantic_invalid)."
+
+[cases.qir-base-profile-rejects-mid-circuit-measure]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_qir_base_mid_measure"
+then.ok = false
+then.error_code = "210107"
+then.category = "conflict"
+then.bool_output = false
+then.int_output = 1
+note = "QIR Base Profile check_circuit reports compatible=false (bool_output=false, int_output=210107) and enforce_circuit fails 210107."
+
+[cases.qir-adaptive-profile-accepts-reset-and-mid-measure]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_qir_adaptive_ok"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 1
+then.int_secondary = 1
+note = "QIR Adaptive Profile check_circuit accepts mid-circuit measure + reset: bool_output=compatible(true), int_output=mid_measures(1), int_secondary=resets(1)."
+
+[cases.write-qasm-into-undersized-dst-atomic]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_write_qasm_too_small"
+when.int_limit = 8
+then.ok = false
+then.error_code = "210104"
+then.category = "invalid_input"
+then.bool_output = true
+note = "write_qasm_into into undersized dst (len=8) fails 210104 leaving all 8 sentinel bytes 0xA5 untouched (bool_output=true)."
+
+[cases.qir-manifest-json-into-valid]
+at = ["unit"]
+writes = []
+when.operation = "circuitio_qir_manifest_json"
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.text_output = "qir_base_profile"
+note = "write_qir_manifest_json_into produces valid codec.json-parseable JSON with exact profile/qubits/compatible fields (bool_output=true)."
+
+[approval]
+behavior_ref = "dr2b:cc5e616c1fd4"
+assurance_ref = "dr2a:e9dce95371fd"
+by = "Lukasz Radkiewicz"
+at = 2026-12-12T20:14:50Z
