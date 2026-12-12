@@ -6,7 +6,11 @@ module sim
 
 import base.errors
 import base.resources
+import kernels.numeric
 import kernels.random
+import linalg
+import math
+import memory
 import quantum
 import quantum.noise
 import tensor
@@ -61,8 +65,113 @@ pub:
 
 // validate verifies positive qubit/shot ceilings, explicit memory limit, and tolerance in (0, 0.1].
 pub fn (l SimLimits) validate() ! {
-	_ = l
-	return errors.new_literal(err_invalid_config, .unsupported, 'not implemented')
+	if l.max_statevector_qubits < 1 || l.max_statevector_qubits > 28 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'max_statevector_qubits must be in 1..28')
+	}
+	if l.max_density_qubits < 1 || l.max_density_qubits > 14 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'max_density_qubits must be in 1..14')
+	}
+	l.max_memory_bytes.validate() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid max_memory_bytes limit')
+	}
+	if l.max_memory_bytes.kind() == .finite && l.max_memory_bytes.value() == 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'finite max_memory_bytes must be positive')
+	}
+	if l.max_shots <= 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'max_shots must be positive')
+	}
+	if !math.is_finite(l.norm_tolerance) || l.norm_tolerance <= 0.0 || l.norm_tolerance > 0.1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'norm_tolerance must be in (0, 0.1]')
+	}
+}
+
+fn calc_statevector_bytes(n int) !u64 {
+	if n < 1 {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'num_qubits must be >= 1')
+	}
+	if n >= 60 {
+		return errors.new_literal(err_overflow, .invalid_input, 'statevector dimension overflows u64')
+	}
+	dim := u64(1) << u64(n)
+	bytes := memory.checked_mul_u64(dim, u64(16)) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_overflow, .invalid_input, 'statevector byte size overflows u64')
+	}
+	return bytes
+}
+
+fn calc_density_bytes(n int) !u64 {
+	if n < 1 {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'num_qubits must be >= 1')
+	}
+	if n >= 30 {
+		return errors.new_literal(err_overflow, .invalid_input, 'density matrix dimension overflows u64')
+	}
+	dim := u64(1) << u64(n)
+	entries := memory.checked_mul_u64(dim, dim) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_overflow, .invalid_input, 'density matrix entry count overflows u64')
+	}
+	bytes := memory.checked_mul_u64(entries, u64(16)) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_overflow, .invalid_input, 'density matrix byte size overflows u64')
+	}
+	return bytes
+}
+
+fn check_statevector_budget(n int, limits SimLimits) !(u64, bool) {
+	limits.validate()!
+	if n < 1 {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'num_qubits must be >= 1')
+	}
+	if n >= 60 {
+		return max_u64, false
+	}
+	bytes := calc_statevector_bytes(n)!
+	dim := u64(1) << u64(n)
+	fits := n <= limits.max_statevector_qubits
+		&& (limits.max_memory_bytes.kind() != .finite || bytes <= limits.max_memory_bytes.value())
+		&& dim <= u64(max_int)
+		&& memory.check_array_metadata_cap(int(dim), u64(sizeof(quantum.Complex)))
+	return bytes, fits
+}
+
+fn check_density_budget(n int, limits SimLimits) !(u64, bool) {
+	limits.validate()!
+	if n < 1 {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'num_qubits must be >= 1')
+	}
+	if n >= 30 {
+		return max_u64, false
+	}
+	bytes := calc_density_bytes(n)!
+	dim := u64(1) << u64(n)
+	entries := dim * dim
+	fits := n <= limits.max_density_qubits
+		&& (limits.max_memory_bytes.kind() != .finite || bytes <= limits.max_memory_bytes.value())
+		&& entries <= u64(max_int)
+		&& memory.check_array_metadata_cap(int(entries), u64(sizeof(quantum.Complex)))
+	return bytes, fits
+}
+
+fn map_quantum_error(err IError) IError {
+	code := errors.code_of(err)
+	errors.destroy_error(err)
+	if code == quantum.err_out_of_bounds {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'qubit or classical bit index out of bounds')
+	}
+	return errors.new_literal(err_invalid_config, .invalid_input, 'invalid quantum operation or circuit')
+}
+
+fn map_numeric_error(err IError) IError {
+	errors.destroy_error(err)
+	return errors.new_literal(err_norm_violation, .corrupt, 'non-finite value in numeric reduction')
+}
+
+fn map_tensor_error(err IError) IError {
+	errors.destroy_error(err)
+	return errors.new_literal(err_invalid_config, .invalid_input, 'tensor or linalg operation failed')
 }
 
 // BudgetCheck reports whether a circuit fits the configured classical simulation budget.
@@ -87,8 +196,16 @@ pub:
 
 // validate verifies all SimulatorConfig fields fail-closed.
 pub fn (cfg SimulatorConfig) validate() ! {
-	_ = cfg
-	return errors.new_literal(err_invalid_config, .unsupported, 'not implemented')
+	if cfg.mode == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'simulator mode is unset')
+	}
+	if cfg.fallback == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'fallback policy is unset')
+	}
+	if cfg.rng_algo == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'rng algorithm is unset')
+	}
+	cfg.limits.validate()!
 }
 
 // StateVector stores 2^n complex amplitudes for pure-state classical simulation.
@@ -103,9 +220,26 @@ mut:
 
 // new_state_vector allocates |0...0> for num_qubits after checking 2^n * 16 against limits.
 pub fn new_state_vector(num_qubits int, limits SimLimits) !StateVector {
-	_ = num_qubits
-	_ = limits
-	return errors.new_literal(err_invalid_config, .unsupported, 'not implemented')
+	_, fits := check_statevector_budget(num_qubits, limits)!
+	if num_qubits >= 60 {
+		return errors.new_literal(err_overflow, .invalid_input, 'statevector dimension overflows u64')
+	}
+	if !fits {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'statevector exceeds qubit or RAM budget')
+	}
+	dim := int(u64(1) << u64(num_qubits))
+	if !memory.check_array_metadata_cap(dim, u64(sizeof(quantum.Complex))) {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'statevector exceeds array capacity')
+	}
+	mut amps := []quantum.Complex{len: dim}
+	amps.flags.set(.noslices)
+	amps[0] = quantum.complex_one()
+	return StateVector{
+		n_qubits:    num_qubits
+		state_dim:   dim
+		initialized: true
+		amps:        amps
+	}
 }
 
 // is_valid reports whether sv is initialized and not destroyed.
@@ -125,89 +259,400 @@ pub fn (sv &StateVector) dim() int {
 
 // amplitude returns the complex amplitude at computational basis index 0 <= basis_index < dim().
 pub fn (sv &StateVector) amplitude(basis_index int) !quantum.Complex {
-	_ = sv
-	_ = basis_index
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	if basis_index < 0 || basis_index >= sv.state_dim {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'basis index out of bounds')
+	}
+	return sv.amps[basis_index]
 }
 
 // probability returns Born probability |amplitude(basis_index)|^2.
 pub fn (sv &StateVector) probability(basis_index int) !f64 {
-	_ = sv
-	_ = basis_index
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	amp := sv.amplitude(basis_index)!
+	return amp.norm_sq()
 }
 
 // probabilities_into writes all 2^n Born probabilities into caller dst atomically.
 pub fn (sv &StateVector) probabilities_into(mut dst []f64) !int {
-	_ = sv
-	_ = dst
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	if dst.len < sv.state_dim {
+		return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer smaller than statevector dimension')
+	}
+	for i in 0 .. sv.state_dim {
+		dst[i] = sv.amps[i].norm_sq()
+	}
+	return sv.state_dim
 }
 
 // norm_sq computes sum_x |alpha_x|^2 using kernels.numeric.sum_compensated.
 pub fn (sv &StateVector) norm_sq() !f64 {
-	_ = sv
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	mut sq := []f64{len: sv.state_dim}
+	sq.flags.set(.noslices)
+	defer {
+		unsafe {
+			sq.free()
+		}
+	}
+	for i in 0 .. sv.state_dim {
+		sq[i] = sv.amps[i].norm_sq()
+	}
+	return numeric.sum_compensated(sq, .reject) or { return map_numeric_error(err) }
 }
 
 // check_normalized verifies |norm_sq() - 1.0| <= tol and returns the residual.
 pub fn (sv &StateVector) check_normalized(tol f64) !f64 {
-	_ = sv
-	_ = tol
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	if !math.is_finite(tol) || tol <= 0.0 || tol > 0.1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'tolerance must be in (0, 0.1]')
+	}
+	nsq := sv.norm_sq()!
+	res := math.abs(nsq - 1.0)
+	if !math.is_finite(res) || res > tol {
+		return errors.new_literal(err_norm_violation, .corrupt, 'statevector norm outside tolerance')
+	}
+	return res
 }
 
 // expectation_z computes <psi|Z_qubit|psi> in [-1, 1].
 pub fn (sv &StateVector) expectation_z(qubit int) !f64 {
-	_ = sv
-	_ = qubit
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	if qubit < 0 || qubit >= sv.n_qubits {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'qubit index out of bounds')
+	}
+	mut terms := []f64{len: sv.state_dim}
+	terms.flags.set(.noslices)
+	defer {
+		unsafe {
+			terms.free()
+		}
+	}
+	mask := 1 << u64(qubit)
+	for i in 0 .. sv.state_dim {
+		p := sv.amps[i].norm_sq()
+		terms[i] = if (i & mask) == 0 { p } else { -p }
+	}
+	mut val := numeric.sum_compensated(terms, .reject) or { return map_numeric_error(err) }
+	if val > 1.0 && val <= 1.0 + 1e-12 {
+		val = 1.0
+	} else if val < -1.0 && val >= -1.0 - 1e-12 {
+		val = -1.0
+	}
+	return val
 }
 
 // inner_product computes <sv|other> = sum_x conj(sv[x]) * other[x].
 pub fn (sv &StateVector) inner_product(other &StateVector) !quantum.Complex {
-	_ = sv
-	_ = other
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() || !other.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	if sv.n_qubits != other.n_qubits || sv.state_dim != other.state_dim {
+		return errors.new_literal(err_dimension_mismatch, .invalid_input, 'statevector dimension mismatch')
+	}
+	mut acc := quantum.complex_zero()
+	for i in 0 .. sv.state_dim {
+		acc = acc.add(sv.amps[i].conj().mul(other.amps[i]))
+	}
+	if !acc.is_finite() {
+		return errors.new_literal(err_norm_violation, .corrupt, 'non-finite inner product')
+	}
+	return acc
 }
 
 // fidelity computes pure-state fidelity |<sv|other>|^2 in [0, 1].
 pub fn (sv &StateVector) fidelity(other &StateVector) !f64 {
-	_ = sv
-	_ = other
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	ip := sv.inner_product(other)!
+	return ip.norm_sq()
+}
+
+fn (mut sv StateVector) apply_1q_matrix(q0 int, u00 quantum.Complex, u01 quantum.Complex, u10 quantum.Complex, u11 quantum.Complex) {
+	step := 1 << u64(q0)
+	period := step << 1
+	for base := 0; base < sv.state_dim; base += period {
+		for off := 0; off < step; off++ {
+			i0 := base + off
+			i1 := i0 + step
+			a0 := sv.amps[i0]
+			a1 := sv.amps[i1]
+			sv.amps[i0] = u00.mul(a0).add(u01.mul(a1))
+			sv.amps[i1] = u10.mul(a0).add(u11.mul(a1))
+		}
+	}
+}
+
+fn (mut sv StateVector) apply_unitary_unchecked(op quantum.Operation) ! {
+	match op.kind.arity() {
+		1 {
+			u00, u01, u10, u11 := quantum.single_qubit_matrix(op) or {
+				return map_quantum_error(err)
+			}
+			sv.apply_1q_matrix(op.q0, u00, u01, u10, u11)
+		}
+		2 {
+			match op.kind {
+				.cx {
+					cmask := 1 << u64(op.q0)
+					tmask := 1 << u64(op.q1)
+					for idx in 0 .. sv.state_dim {
+						if (idx & cmask) != 0 && (idx & tmask) == 0 {
+							partner := idx | tmask
+							tmp := sv.amps[idx]
+							sv.amps[idx] = sv.amps[partner]
+							sv.amps[partner] = tmp
+						}
+					}
+				}
+				.cz {
+					mask := (1 << u64(op.q0)) | (1 << u64(op.q1))
+					for idx in 0 .. sv.state_dim {
+						if (idx & mask) == mask {
+							sv.amps[idx] = sv.amps[idx].scale(-1.0)
+						}
+					}
+				}
+				.cy {
+					cmask := 1 << u64(op.q0)
+					tmask := 1 << u64(op.q1)
+					for idx in 0 .. sv.state_dim {
+						if (idx & cmask) != 0 && (idx & tmask) == 0 {
+							i1 := idx | tmask
+							a0 := sv.amps[idx]
+							a1 := sv.amps[i1]
+							sv.amps[idx] = quantum.Complex{
+								re: a1.im
+								im: -a1.re
+							}
+							sv.amps[i1] = quantum.Complex{
+								re: -a0.im
+								im: a0.re
+							}
+						}
+					}
+				}
+				.swap {
+					amask := 1 << u64(op.q0)
+					bmask := 1 << u64(op.q1)
+					for idx in 0 .. sv.state_dim {
+						if (idx & amask) != 0 && (idx & bmask) == 0 {
+							partner := (idx ^ amask) | bmask
+							tmp := sv.amps[idx]
+							sv.amps[idx] = sv.amps[partner]
+							sv.amps[partner] = tmp
+						}
+					}
+				}
+				else {
+					return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported two-qubit gate')
+				}
+			}
+		}
+		3 {
+			if op.kind != .ccx {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported three-qubit gate')
+			}
+			cmask := (1 << u64(op.q0)) | (1 << u64(op.q1))
+			tmask := 1 << u64(op.q2)
+			for idx in 0 .. sv.state_dim {
+				if (idx & cmask) == cmask && (idx & tmask) == 0 {
+					partner := idx | tmask
+					tmp := sv.amps[idx]
+					sv.amps[idx] = sv.amps[partner]
+					sv.amps[partner] = tmp
+				}
+			}
+		}
+		else {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported gate arity')
+		}
+	}
 }
 
 // apply_gate evolves sv by a single unitary Operation; rejects measurements/invalid ops atomically.
 pub fn (mut sv StateVector) apply_gate(op quantum.Operation) ! {
-	_ = sv
-	_ = op
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	op.validate_for(sv.n_qubits, 0) or { return map_quantum_error(err) }
+	if !op.kind.is_unitary() {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'apply_gate requires a unitary operation')
+	}
+	sv.apply_unitary_unchecked(op)!
+}
+
+fn (mut sv StateVector) measure_z(qubit int, mut rng random.Rng) !int {
+	mask := 1 << u64(qubit)
+	mut p0 := 0.0
+	mut p1 := 0.0
+	for idx in 0 .. sv.state_dim {
+		p := sv.amps[idx].norm_sq()
+		if (idx & mask) == 0 {
+			p0 += p
+		} else {
+			p1 += p
+		}
+	}
+	total := p0 + p1
+	if !math.is_finite(total) || total <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero or non-finite state norm during measurement')
+	}
+	u := rng.next_f64_unit() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during measurement')
+	}
+	prob1 := p1 / total
+	outcome := if u < prob1 { 1 } else { 0 }
+	p_out := if outcome == 1 { p1 } else { p0 }
+	if !math.is_finite(p_out) || p_out <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero outcome probability during measurement')
+	}
+	inv_sqrt := 1.0 / math.sqrt(p_out)
+	want_bit := if outcome == 1 { mask } else { 0 }
+	for idx in 0 .. sv.state_dim {
+		if (idx & mask) == want_bit {
+			sv.amps[idx] = sv.amps[idx].scale(inv_sqrt)
+		} else {
+			sv.amps[idx] = quantum.complex_zero()
+		}
+	}
+	return outcome
 }
 
 // apply_circuit executes all unitary, reset, barrier, and projective measurement ops in c
 // using seeded rng, returning classical bit outcomes (0 or 1).
 pub fn (mut sv StateVector) apply_circuit(c &quantum.Circuit, mut rng random.Rng) ![]u8 {
-	_ = sv
-	_ = c
-	_ = rng
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() || !c.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector or circuit')
+	}
+	if !rng.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized rng')
+	}
+	c.validate() or { return map_quantum_error(err) }
+	if c.num_qubits() != sv.n_qubits {
+		return errors.new_literal(err_dimension_mismatch, .invalid_input, 'circuit qubit count does not match statevector')
+	}
+	n_ops := c.op_count()
+	for i in 0 .. n_ops {
+		op := c.op_at(i) or { return map_quantum_error(err) }
+		op.validate_for(c.num_qubits(), c.num_cbits()) or { return map_quantum_error(err) }
+	}
+	mut cbits := []u8{len: c.num_cbits()}
+	cbits.flags.set(.noslices)
+	mut ok := false
+	defer {
+		if !ok {
+			unsafe {
+				cbits.free()
+			}
+		}
+	}
+	for i in 0 .. n_ops {
+		op := c.op_at(i) or { return map_quantum_error(err) }
+		if op.kind.is_unitary() {
+			sv.apply_unitary_unchecked(op)!
+		} else if op.kind == .barrier {
+			continue
+		} else if op.kind == .reset {
+			bit := sv.measure_z(op.q0, mut rng)!
+			if bit == 1 {
+				sv.apply_unitary_unchecked(quantum.Operation{
+					kind: .x
+					q0:   op.q0
+				})!
+			}
+		} else if op.kind == .measure {
+			match op.basis {
+				.z {
+					cbits[op.cbit] = u8(sv.measure_z(op.q0, mut rng)!)
+				}
+				.x {
+					sv.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+					cbits[op.cbit] = u8(sv.measure_z(op.q0, mut rng)!)
+					sv.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+				}
+				.y {
+					sv.apply_unitary_unchecked(quantum.Operation{
+						kind: .sdg
+						q0:   op.q0
+					})!
+					sv.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+					cbits[op.cbit] = u8(sv.measure_z(op.q0, mut rng)!)
+					sv.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+					sv.apply_unitary_unchecked(quantum.Operation{
+						kind: .s
+						q0:   op.q0
+					})!
+				}
+				.unset {
+					return errors.new_literal(err_invalid_config, .invalid_input, 'measurement basis is unset')
+				}
+			}
+		}
+	}
+	ok = true
+	return cbits
 }
 
 // to_tensor exports amplitudes into a [2^n, 2] row-major tensor.Tensor[f64] ([re, im]).
 pub fn (sv &StateVector) to_tensor() !tensor.Tensor[f64] {
-	_ = sv
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !sv.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized statevector')
+	}
+	mut flat := []f64{len: sv.state_dim * 2}
+	flat.flags.set(.noslices)
+	defer {
+		unsafe {
+			flat.free()
+		}
+	}
+	for i in 0 .. sv.state_dim {
+		flat[2 * i] = sv.amps[i].re
+		flat[2 * i + 1] = sv.amps[i].im
+	}
+	shp := tensor.shape_2d(i64(sv.state_dim), 2) or { return map_tensor_error(err) }
+	return tensor.from_slice[f64](flat, shp, .row_major) or { return map_tensor_error(err) }
 }
 
 // tensor_l2_norm computes the Euclidean state norm via to_tensor() and linalg.vector_norm.
 pub fn (sv &StateVector) tensor_l2_norm() !f64 {
-	_ = sv
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	mut t := sv.to_tensor()!
+	defer {
+		t.destroy()
+	}
+	v := t.as_view() or { return map_tensor_error(err) }
+	s1 := tensor.shape_1d(i64(sv.state_dim * 2)) or { return map_tensor_error(err) }
+	v1 := v.reshape_view(s1) or { return map_tensor_error(err) }
+	return linalg.vector_norm(v1, .l2, .reject) or { return map_tensor_error(err) }
 }
 
 // destroy releases owned amplitude storage idempotently under -gc none.
 pub fn (mut sv StateVector) destroy() {
+	if sv.initialized {
+		unsafe {
+			sv.amps.free()
+		}
+	}
 	sv = StateVector{}
 }
 
@@ -223,9 +668,27 @@ mut:
 
 // new_density_matrix allocates |0...0><0...0| after checking 4^n * 16 against limits.
 pub fn new_density_matrix(num_qubits int, limits SimLimits) !DensityMatrix {
-	_ = num_qubits
-	_ = limits
-	return errors.new_literal(err_invalid_config, .unsupported, 'not implemented')
+	_, fits := check_density_budget(num_qubits, limits)!
+	if num_qubits >= 30 {
+		return errors.new_literal(err_overflow, .invalid_input, 'density matrix dimension overflows u64')
+	}
+	if !fits {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'density matrix exceeds qubit or RAM budget')
+	}
+	dim := int(u64(1) << u64(num_qubits))
+	total := dim * dim
+	if !memory.check_array_metadata_cap(total, u64(sizeof(quantum.Complex))) {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'density matrix exceeds array capacity')
+	}
+	mut entries := []quantum.Complex{len: total}
+	entries.flags.set(.noslices)
+	entries[0] = quantum.complex_one()
+	return DensityMatrix{
+		n_qubits:    num_qubits
+		state_dim:   dim
+		initialized: true
+		entries:     entries
+	}
 }
 
 // is_valid reports whether dm is initialized and not destroyed.
@@ -245,76 +708,660 @@ pub fn (dm &DensityMatrix) dim() int {
 
 // entry returns matrix element rho[row, col].
 pub fn (dm &DensityMatrix) entry(row int, col int) !quantum.Complex {
-	_ = dm
-	_ = row
-	_ = col
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	if row < 0 || row >= dm.state_dim || col < 0 || col >= dm.state_dim {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'density matrix index out of bounds')
+	}
+	return dm.entries[row * dm.state_dim + col]
 }
 
 // probability returns diagonal probability Re(rho[basis_index, basis_index]).
 pub fn (dm &DensityMatrix) probability(basis_index int) !f64 {
-	_ = dm
-	_ = basis_index
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	e := dm.entry(basis_index, basis_index)!
+	return e.re
 }
 
 // probabilities_into writes all 2^n diagonal probabilities into caller dst atomically.
 pub fn (dm &DensityMatrix) probabilities_into(mut dst []f64) !int {
-	_ = dm
-	_ = dst
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	if dst.len < dm.state_dim {
+		return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer smaller than density matrix dimension')
+	}
+	for i in 0 .. dm.state_dim {
+		dst[i] = dm.entries[i * dm.state_dim + i].re
+	}
+	return dm.state_dim
 }
 
 // trace computes Tr(rho) = sum_i rho[i, i].
 pub fn (dm &DensityMatrix) trace() !quantum.Complex {
-	_ = dm
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	mut re_vals := []f64{len: dm.state_dim}
+	re_vals.flags.set(.noslices)
+	defer {
+		unsafe {
+			re_vals.free()
+		}
+	}
+	mut im_vals := []f64{len: dm.state_dim}
+	im_vals.flags.set(.noslices)
+	defer {
+		unsafe {
+			im_vals.free()
+		}
+	}
+	for i in 0 .. dm.state_dim {
+		e := dm.entries[i * dm.state_dim + i]
+		re_vals[i] = e.re
+		im_vals[i] = e.im
+	}
+	tr_re := numeric.sum_compensated(re_vals, .reject) or { return map_numeric_error(err) }
+	tr_im := numeric.sum_compensated(im_vals, .reject) or { return map_numeric_error(err) }
+	return quantum.Complex{
+		re: tr_re
+		im: tr_im
+	}
 }
 
 // purity computes Tr(rho^2) in [1/2^n, 1].
 pub fn (dm &DensityMatrix) purity() !f64 {
-	_ = dm
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	total := dm.state_dim * dm.state_dim
+	mut sq := []f64{len: total}
+	sq.flags.set(.noslices)
+	defer {
+		unsafe {
+			sq.free()
+		}
+	}
+	for i in 0 .. total {
+		sq[i] = dm.entries[i].norm_sq()
+	}
+	return numeric.sum_compensated(sq, .reject) or { return map_numeric_error(err) }
 }
 
 // is_hermitian reports whether |rho[i,j] - conj(rho[j,i])| <= tol for all i, j.
 pub fn (dm &DensityMatrix) is_hermitian(tol f64) !bool {
-	_ = dm
-	_ = tol
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	if !math.is_finite(tol) || tol <= 0.0 || tol > 0.1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'tolerance must be in (0, 0.1]')
+	}
+	for i in 0 .. dm.state_dim {
+		for j in i .. dm.state_dim {
+			a := dm.entries[i * dm.state_dim + j]
+			b := dm.entries[j * dm.state_dim + i].conj()
+			if !a.is_finite() || !b.is_finite() {
+				return errors.new_literal(err_norm_violation, .corrupt, 'non-finite density matrix entry')
+			}
+			if a.sub(b).abs() > tol {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+fn (mut dm DensityMatrix) apply_1q_matrix(q0 int, u00 quantum.Complex, u01 quantum.Complex, u10 quantum.Complex, u11 quantum.Complex) {
+	dim := dm.state_dim
+	step := 1 << u64(q0)
+	period := step << 1
+	// Left multiply: U * rho
+	for col in 0 .. dim {
+		for base := 0; base < dim; base += period {
+			for off := 0; off < step; off++ {
+				r0 := base + off
+				r1 := r0 + step
+				idx0 := r0 * dim + col
+				idx1 := r1 * dim + col
+				a0 := dm.entries[idx0]
+				a1 := dm.entries[idx1]
+				dm.entries[idx0] = u00.mul(a0).add(u01.mul(a1))
+				dm.entries[idx1] = u10.mul(a0).add(u11.mul(a1))
+			}
+		}
+	}
+	// Right multiply: (U * rho) * U^dag
+	c00 := u00.conj()
+	c01 := u01.conj()
+	c10 := u10.conj()
+	c11 := u11.conj()
+	for row in 0 .. dim {
+		row_off := row * dim
+		for base := 0; base < dim; base += period {
+			for off := 0; off < step; off++ {
+				c0 := base + off
+				c1 := c0 + step
+				idx0 := row_off + c0
+				idx1 := row_off + c1
+				m0 := dm.entries[idx0]
+				m1 := dm.entries[idx1]
+				dm.entries[idx0] = m0.mul(c00).add(m1.mul(c01))
+				dm.entries[idx1] = m0.mul(c10).add(m1.mul(c11))
+			}
+		}
+	}
+}
+
+fn (mut dm DensityMatrix) apply_unitary_unchecked(op quantum.Operation) ! {
+	dim := dm.state_dim
+	match op.kind.arity() {
+		1 {
+			u00, u01, u10, u11 := quantum.single_qubit_matrix(op) or {
+				return map_quantum_error(err)
+			}
+			dm.apply_1q_matrix(op.q0, u00, u01, u10, u11)
+		}
+		2 {
+			match op.kind {
+				.cx {
+					cmask := 1 << u64(op.q0)
+					tmask := 1 << u64(op.q1)
+					for col in 0 .. dim {
+						for r in 0 .. dim {
+							if (r & cmask) != 0 && (r & tmask) == 0 {
+								p := r | tmask
+								i0 := r * dim + col
+								i1 := p * dim + col
+								tmp := dm.entries[i0]
+								dm.entries[i0] = dm.entries[i1]
+								dm.entries[i1] = tmp
+							}
+						}
+					}
+					for row in 0 .. dim {
+						row_off := row * dim
+						for c in 0 .. dim {
+							if (c & cmask) != 0 && (c & tmask) == 0 {
+								p := c | tmask
+								i0 := row_off + c
+								i1 := row_off + p
+								tmp := dm.entries[i0]
+								dm.entries[i0] = dm.entries[i1]
+								dm.entries[i1] = tmp
+							}
+						}
+					}
+				}
+				.cz {
+					mask := (1 << u64(op.q0)) | (1 << u64(op.q1))
+					for r in 0 .. dim {
+						r_neg := (r & mask) == mask
+						row_off := r * dim
+						for c in 0 .. dim {
+							c_neg := (c & mask) == mask
+							if r_neg != c_neg {
+								dm.entries[row_off + c] = dm.entries[row_off + c].scale(-1.0)
+							}
+						}
+					}
+				}
+				.cy {
+					cmask := 1 << u64(op.q0)
+					tmask := 1 << u64(op.q1)
+					// Left: Y * rho
+					for col in 0 .. dim {
+						for r in 0 .. dim {
+							if (r & cmask) != 0 && (r & tmask) == 0 {
+								p := r | tmask
+								i0 := r * dim + col
+								i1 := p * dim + col
+								a0 := dm.entries[i0]
+								a1 := dm.entries[i1]
+								dm.entries[i0] = quantum.Complex{
+									re: a1.im
+									im: -a1.re
+								}
+								dm.entries[i1] = quantum.Complex{
+									re: -a0.im
+									im: a0.re
+								}
+							}
+						}
+					}
+					// Right: (Y * rho) * Y^dag (note Y^dag = Y, row * Y = [i*m1, -i*m0])
+					for row in 0 .. dim {
+						row_off := row * dim
+						for c in 0 .. dim {
+							if (c & cmask) != 0 && (c & tmask) == 0 {
+								p := c | tmask
+								i0 := row_off + c
+								i1 := row_off + p
+								m0 := dm.entries[i0]
+								m1 := dm.entries[i1]
+								dm.entries[i0] = quantum.Complex{
+									re: -m1.im
+									im: m1.re
+								}
+								dm.entries[i1] = quantum.Complex{
+									re: m0.im
+									im: -m0.re
+								}
+							}
+						}
+					}
+				}
+				.swap {
+					amask := 1 << u64(op.q0)
+					bmask := 1 << u64(op.q1)
+					for col in 0 .. dim {
+						for r in 0 .. dim {
+							if (r & amask) != 0 && (r & bmask) == 0 {
+								p := (r ^ amask) | bmask
+								i0 := r * dim + col
+								i1 := p * dim + col
+								tmp := dm.entries[i0]
+								dm.entries[i0] = dm.entries[i1]
+								dm.entries[i1] = tmp
+							}
+						}
+					}
+					for row in 0 .. dim {
+						row_off := row * dim
+						for c in 0 .. dim {
+							if (c & amask) != 0 && (c & bmask) == 0 {
+								p := (c ^ amask) | bmask
+								i0 := row_off + c
+								i1 := row_off + p
+								tmp := dm.entries[i0]
+								dm.entries[i0] = dm.entries[i1]
+								dm.entries[i1] = tmp
+							}
+						}
+					}
+				}
+				else {
+					return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported two-qubit gate')
+				}
+			}
+		}
+		3 {
+			if op.kind != .ccx {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported three-qubit gate')
+			}
+			cmask := (1 << u64(op.q0)) | (1 << u64(op.q1))
+			tmask := 1 << u64(op.q2)
+			for col in 0 .. dim {
+				for r in 0 .. dim {
+					if (r & cmask) == cmask && (r & tmask) == 0 {
+						p := r | tmask
+						i0 := r * dim + col
+						i1 := p * dim + col
+						tmp := dm.entries[i0]
+						dm.entries[i0] = dm.entries[i1]
+						dm.entries[i1] = tmp
+					}
+				}
+			}
+			for row in 0 .. dim {
+				row_off := row * dim
+				for c in 0 .. dim {
+					if (c & cmask) == cmask && (c & tmask) == 0 {
+						p := c | tmask
+						i0 := row_off + c
+						i1 := row_off + p
+						tmp := dm.entries[i0]
+						dm.entries[i0] = dm.entries[i1]
+						dm.entries[i1] = tmp
+					}
+				}
+			}
+		}
+		else {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported gate arity')
+		}
+	}
 }
 
 // apply_gate evolves rho -> U rho U^dag for a unitary gate Operation.
 pub fn (mut dm DensityMatrix) apply_gate(op quantum.Operation) ! {
-	_ = dm
-	_ = op
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	op.validate_for(dm.n_qubits, 0) or { return map_quantum_error(err) }
+	if !op.kind.is_unitary() {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'apply_gate requires a unitary operation')
+	}
+	dm.apply_unitary_unchecked(op)!
 }
 
 // apply_channel evolves rho -> sum_k K_k rho K_k^dag for a validated 1-qubit CPTP Channel.
 pub fn (mut dm DensityMatrix) apply_channel(qubit int, ch noise.Channel) ! {
-	_ = dm
-	_ = qubit
-	_ = ch
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	if qubit < 0 || qubit >= dm.n_qubits {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'qubit index out of bounds')
+	}
+	if !ch.is_valid() {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'uninitialized noise channel')
+	}
+	_ = ch.verify_cptp(noise.max_cptp_tolerance) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'noise channel failed CPTP check')
+	}
+	dim := dm.state_dim
+	total := dim * dim
+	mut acc := []quantum.Complex{len: total}
+	acc.flags.set(.noslices)
+	mut swapped := false
+	defer {
+		if !swapped {
+			unsafe {
+				acc.free()
+			}
+		}
+	}
+	step := 1 << u64(qubit)
+	period := step << 1
+	k_count := ch.kraus_count()
+	for ki in 0 .. k_count {
+		k := ch.kraus_at(ki) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_invalid_config, .invalid_input, 'invalid kraus index')
+		}
+		ck00 := k.k00.conj()
+		ck01 := k.k01.conj()
+		ck10 := k.k10.conj()
+		ck11 := k.k11.conj()
+		for rbase := 0; rbase < dim; rbase += period {
+			for roff := 0; roff < step; roff++ {
+				r0 := rbase + roff
+				r1 := r0 + step
+				r0_off := r0 * dim
+				r1_off := r1 * dim
+				for cbase := 0; cbase < dim; cbase += period {
+					for coff := 0; coff < step; coff++ {
+						c0 := cbase + coff
+						c1 := c0 + step
+						rho00 := dm.entries[r0_off + c0]
+						rho01 := dm.entries[r0_off + c1]
+						rho10 := dm.entries[r1_off + c0]
+						rho11 := dm.entries[r1_off + c1]
+
+						t00 := k.k00.mul(rho00).add(k.k01.mul(rho10))
+						t01 := k.k00.mul(rho01).add(k.k01.mul(rho11))
+						t10 := k.k10.mul(rho00).add(k.k11.mul(rho10))
+						t11 := k.k10.mul(rho01).add(k.k11.mul(rho11))
+
+						o00 := t00.mul(ck00).add(t01.mul(ck01))
+						o01 := t00.mul(ck10).add(t01.mul(ck11))
+						o10 := t10.mul(ck00).add(t11.mul(ck01))
+						o11 := t10.mul(ck10).add(t11.mul(ck11))
+
+						acc[r0_off + c0] = acc[r0_off + c0].add(o00)
+						acc[r0_off + c1] = acc[r0_off + c1].add(o01)
+						acc[r1_off + c0] = acc[r1_off + c0].add(o10)
+						acc[r1_off + c1] = acc[r1_off + c1].add(o11)
+					}
+				}
+			}
+		}
+	}
+	unsafe {
+		dm.entries.free()
+	}
+	dm.entries = acc
+	swapped = true
+}
+
+fn (mut dm DensityMatrix) apply_2q_depolarizing(q0 int, q1 int, p f64) {
+	if p <= 0.0 {
+		return
+	}
+	dim := dm.state_dim
+	m0 := 1 << u64(q0)
+	m1 := 1 << u64(q1)
+	keep := 1.0 - (16.0 * p) / 15.0
+	mix := (4.0 * p) / 15.0
+	for r_rest in 0 .. dim {
+		if (r_rest & m0) != 0 || (r_rest & m1) != 0 {
+			continue
+		}
+		for c_rest in 0 .. dim {
+			if (c_rest & m0) != 0 || (c_rest & m1) != 0 {
+				continue
+			}
+			r00 := r_rest
+			r01 := r_rest | m0
+			r10 := r_rest | m1
+			r11 := r_rest | m0 | m1
+			c00 := c_rest
+			c01 := c_rest | m0
+			c10 := c_rest | m1
+			c11 := c_rest | m0 | m1
+
+			tr := dm.entries[r00 * dim + c00].add(dm.entries[r01 * dim + c01]).add(dm.entries[r10 * dim + c10]).add(dm.entries[r11 * dim + c11]).scale(mix)
+			for i in 0 .. 4 {
+				ri_idx := match i {
+					0 { r00 }
+					1 { r01 }
+					2 { r10 }
+					else { r11 }
+				}
+				ri := ri_idx * dim
+				for j in 0 .. 4 {
+					cj_idx := match j {
+						0 { c00 }
+						1 { c01 }
+						2 { c10 }
+						else { c11 }
+					}
+					idx := ri + cj_idx
+					scaled := dm.entries[idx].scale(keep)
+					dm.entries[idx] = if i == j { scaled.add(tr) } else { scaled }
+				}
+			}
+		}
+	}
+}
+
+fn (mut dm DensityMatrix) dephase_z(qubit int) {
+	dim := dm.state_dim
+	mask := 1 << u64(qubit)
+	for r in 0 .. dim {
+		rbit := r & mask
+		row_off := r * dim
+		for c in 0 .. dim {
+			if (c & mask) != rbit {
+				dm.entries[row_off + c] = quantum.complex_zero()
+			}
+		}
+	}
+}
+
+fn (mut dm DensityMatrix) reset_qubit(qubit int) {
+	dim := dm.state_dim
+	mask := 1 << u64(qubit)
+	z := quantum.complex_zero()
+	for r0 in 0 .. dim {
+		if (r0 & mask) != 0 {
+			continue
+		}
+		r1 := r0 | mask
+		r0_off := r0 * dim
+		r1_off := r1 * dim
+		for c0 in 0 .. dim {
+			if (c0 & mask) != 0 {
+				continue
+			}
+			c1 := c0 | mask
+			dm.entries[r0_off + c0] = dm.entries[r0_off + c0].add(dm.entries[r1_off + c1])
+			dm.entries[r0_off + c1] = z
+			dm.entries[r1_off + c0] = z
+			dm.entries[r1_off + c1] = z
+		}
+	}
+}
+
+fn (mut dm DensityMatrix) measure_z_projective(qubit int, mut rng random.Rng) !int {
+	dim := dm.state_dim
+	mask := 1 << u64(qubit)
+	mut p0 := 0.0
+	mut p1 := 0.0
+	for idx in 0 .. dim {
+		p := dm.entries[idx * dim + idx].re
+		if (idx & mask) == 0 {
+			p0 += p
+		} else {
+			p1 += p
+		}
+	}
+	total := p0 + p1
+	if !math.is_finite(total) || total <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero or non-finite trace during density measurement')
+	}
+	u := rng.next_f64_unit() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during measurement')
+	}
+	prob1 := p1 / total
+	outcome := if u < prob1 { 1 } else { 0 }
+	p_out := if outcome == 1 { p1 } else { p0 }
+	if !math.is_finite(p_out) || p_out <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero outcome probability during measurement')
+	}
+	inv_p := 1.0 / p_out
+	want_bit := if outcome == 1 { mask } else { 0 }
+	z := quantum.complex_zero()
+	for r in 0 .. dim {
+		row_off := r * dim
+		r_keep := (r & mask) == want_bit
+		for c in 0 .. dim {
+			if r_keep && (c & mask) == want_bit {
+				dm.entries[row_off + c] = dm.entries[row_off + c].scale(inv_p)
+			} else {
+				dm.entries[row_off + c] = z
+			}
+		}
+	}
+	return outcome
 }
 
 // apply_circuit_noisy evolves dm through c applying model's gate noise channels.
 pub fn (mut dm DensityMatrix) apply_circuit_noisy(c &quantum.Circuit, model &noise.NoiseModel) ! {
-	_ = dm
-	_ = c
-	_ = model
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() || !c.is_valid() || !model.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix, circuit, or noise model')
+	}
+	model.validate() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid noise model')
+	}
+	c.validate() or { return map_quantum_error(err) }
+	if c.num_qubits() != dm.n_qubits {
+		return errors.new_literal(err_dimension_mismatch, .invalid_input, 'circuit qubit count does not match density matrix')
+	}
+	n_ops := c.op_count()
+	for i in 0 .. n_ops {
+		op := c.op_at(i) or { return map_quantum_error(err) }
+		op.validate_for(c.num_qubits(), c.num_cbits()) or { return map_quantum_error(err) }
+	}
+	has_1q := model.has_single_qubit_channel()
+	ch_1q := if has_1q {
+		model.single_qubit_channel() or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_invalid_config, .invalid_input, 'invalid 1q noise channel')
+		}
+	} else {
+		noise.Channel{}
+	}
+	p2q := model.two_qubit_depolarizing_p()
+	for i in 0 .. n_ops {
+		op := c.op_at(i) or { return map_quantum_error(err) }
+		if op.kind.is_unitary() {
+			dm.apply_unitary_unchecked(op)!
+			arity := op.kind.arity()
+			if arity == 1 && has_1q {
+				dm.apply_channel(op.q0, ch_1q)!
+			} else if arity == 2 && p2q > 0.0 {
+				dm.apply_2q_depolarizing(op.q0, op.q1, p2q)
+			}
+		} else if op.kind == .barrier {
+			continue
+		} else if op.kind == .reset {
+			dm.reset_qubit(op.q0)
+		} else if op.kind == .measure {
+			match op.basis {
+				.z {
+					dm.dephase_z(op.q0)
+				}
+				.x {
+					dm.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+					dm.dephase_z(op.q0)
+					dm.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+				}
+				.y {
+					dm.apply_unitary_unchecked(quantum.Operation{
+						kind: .sdg
+						q0:   op.q0
+					})!
+					dm.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+					dm.dephase_z(op.q0)
+					dm.apply_unitary_unchecked(quantum.Operation{
+						kind: .h
+						q0:   op.q0
+					})!
+					dm.apply_unitary_unchecked(quantum.Operation{
+						kind: .s
+						q0:   op.q0
+					})!
+				}
+				.unset {
+					return errors.new_literal(err_invalid_config, .invalid_input, 'measurement basis is unset')
+				}
+			}
+		}
+	}
 }
 
 // to_tensor exports rho into a [2^n, 2^n, 2] row-major tensor.Tensor[f64] ([re, im]).
 pub fn (dm &DensityMatrix) to_tensor() !tensor.Tensor[f64] {
-	_ = dm
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	total_elems := dm.state_dim * dm.state_dim
+	mut flat := []f64{len: total_elems * 2}
+	flat.flags.set(.noslices)
+	defer {
+		unsafe {
+			flat.free()
+		}
+	}
+	for i in 0 .. total_elems {
+		flat[2 * i] = dm.entries[i].re
+		flat[2 * i + 1] = dm.entries[i].im
+	}
+	shp := tensor.shape_3d(i64(dm.state_dim), i64(dm.state_dim), 2) or {
+		return map_tensor_error(err)
+	}
+	return tensor.from_slice[f64](flat, shp, .row_major) or { return map_tensor_error(err) }
 }
 
 // destroy releases owned matrix storage idempotently under -gc none.
 pub fn (mut dm DensityMatrix) destroy() {
+	if dm.initialized {
+		unsafe {
+			dm.entries.free()
+		}
+	}
 	dm = DensityMatrix{}
 }
 
@@ -364,27 +1411,52 @@ pub fn (ms &MeasurementSummary) unique_outcomes() int {
 
 // outcome_at returns the OutcomeCount at 0 <= index < unique_outcomes().
 pub fn (ms &MeasurementSummary) outcome_at(index int) !OutcomeCount {
-	_ = ms
-	_ = index
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !ms.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized measurement summary')
+	}
+	if index < 0 || index >= ms.outcomes.len {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'outcome index out of bounds')
+	}
+	return ms.outcomes[index]
 }
 
 // count_of returns the shot count observed for bitstring (0 if absent).
 pub fn (ms &MeasurementSummary) count_of(bitstring u64) u64 {
-	_ = ms
-	_ = bitstring
+	if !ms.is_valid() {
+		return 0
+	}
+	mut lo := 0
+	mut hi := ms.outcomes.len - 1
+	for lo <= hi {
+		mid := lo + (hi - lo) / 2
+		v := ms.outcomes[mid].bitstring
+		if v == bitstring {
+			return ms.outcomes[mid].count
+		}
+		if v < bitstring {
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
 	return 0
 }
 
 // empirical_prob returns count_of(bitstring) / shots().
 pub fn (ms &MeasurementSummary) empirical_prob(bitstring u64) f64 {
-	_ = ms
-	_ = bitstring
-	return 0.0
+	if !ms.is_valid() || ms.n_shots == 0 {
+		return 0.0
+	}
+	return f64(ms.count_of(bitstring)) / f64(ms.n_shots)
 }
 
 // destroy releases owned outcome storage idempotently under -gc none.
 pub fn (mut ms MeasurementSummary) destroy() {
+	if ms.initialized {
+		unsafe {
+			ms.outcomes.free()
+		}
+	}
 	ms = MeasurementSummary{}
 }
 
@@ -397,8 +1469,11 @@ pub struct Simulator {
 
 // new_simulator validates cfg and constructs a classical Simulator.
 pub fn new_simulator(cfg SimulatorConfig) !Simulator {
-	_ = cfg
-	return errors.new_literal(err_invalid_config, .unsupported, 'not implemented')
+	cfg.validate()!
+	return Simulator{
+		cfg:         cfg
+		initialized: true
+	}
 }
 
 // is_valid reports whether s is initialized and not destroyed.
@@ -408,28 +1483,509 @@ pub fn (s &Simulator) is_valid() bool {
 
 // check_budget evaluates whether circuit c fits s's classical memory and qubit limits.
 pub fn (s &Simulator) check_budget(c &quantum.Circuit) !BudgetCheck {
-	_ = s
-	_ = c
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !s.is_valid() || !c.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized simulator or circuit')
+	}
+	c.validate() or { return map_quantum_error(err) }
+	n := c.num_qubits()
+	if s.cfg.mode == .statevector {
+		bytes, fits := check_statevector_budget(n, s.cfg.limits)!
+		return BudgetCheck{
+			mode:               .statevector
+			fits_budget:        fits
+			required_bytes:     bytes
+			recommend_provider: !fits && s.cfg.fallback == .recommend_provider
+		}
+	}
+	bytes, fits := check_density_budget(n, s.cfg.limits)!
+	return BudgetCheck{
+		mode:               .density_matrix
+		fits_budget:        fits
+		required_bytes:     bytes
+		recommend_provider: !fits && s.cfg.fallback == .recommend_provider
+	}
+}
+
+fn is_terminal_z_only_int(c &quantum.Circuit) !int {
+	mut seen_measure := false
+	n_ops := c.op_count()
+	for i in 0 .. n_ops {
+		op := c.op_at(i) or { return map_quantum_error(err) }
+		op.validate_for(c.num_qubits(), c.num_cbits()) or { return map_quantum_error(err) }
+		if op.kind == .reset {
+			return 0
+		}
+		if op.kind == .measure {
+			if op.basis != .z {
+				return 0
+			}
+			seen_measure = true
+		} else if op.kind.is_unitary() && seen_measure {
+			return 0
+		}
+	}
+	return 1
+}
+
+fn (dm &DensityMatrix) check_hermitian_int(tol f64) !int {
+	if !dm.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized density matrix')
+	}
+	if !math.is_finite(tol) || tol <= 0.0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'tolerance must be positive finite')
+	}
+	dim := dm.state_dim
+	for r in 0 .. dim {
+		for c in r .. dim {
+			a := dm.entries[r * dim + c]
+			b := dm.entries[c * dim + r].conj()
+			if !a.is_finite() || !b.is_finite() || a.sub(b).abs() > tol {
+				return 0
+			}
+		}
+	}
+	return 1
+}
+
+fn sample_cdf_index(cdf []f64, total f64, mut rng random.Rng) !int {
+	u := rng.next_f64_unit() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during sampling')
+	}
+	target := u * total
+	mut lo := 0
+	mut hi := cdf.len - 1
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if cdf[mid] <= target {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+fn build_measurement_summary(n_cbits int, shots int, seed u64, counts_map map[u64]u64) MeasurementSummary {
+	mut outcomes := []OutcomeCount{cap: counts_map.len}
+	outcomes.flags.set(.noslices)
+	for bs, cnt in counts_map {
+		outcomes << OutcomeCount{
+			bitstring: bs
+			count:     cnt
+		}
+	}
+	// Insertion sort by bitstring ascending (zero allocations).
+	for i := 1; i < outcomes.len; i++ {
+		key := outcomes[i]
+		mut j := i - 1
+		for j >= 0 && outcomes[j].bitstring > key.bitstring {
+			outcomes[j + 1] = outcomes[j]
+			j--
+		}
+		outcomes[j + 1] = key
+	}
+	return MeasurementSummary{
+		n_cbits:     n_cbits
+		n_shots:     u64(shots)
+		rng_seed:    seed
+		initialized: true
+		outcomes:    outcomes
+	}
 }
 
 // sample runs c noiselessly for shots trials with deterministic seed, returning counts.
 pub fn (s &Simulator) sample(c &quantum.Circuit, shots int, seed u64) !MeasurementSummary {
-	_ = s
-	_ = c
-	_ = shots
-	_ = seed
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !s.is_valid() || !c.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized simulator or circuit')
+	}
+	c.validate() or { return map_quantum_error(err) }
+	if shots <= 0 || shots > s.cfg.limits.max_shots {
+		return errors.new_literal(err_invalid_shots, .invalid_input, 'shots must be in 1..max_shots')
+	}
+	if c.num_cbits() > max_summary_cbits {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'circuit classical bits exceed max_summary_cbits')
+	}
+	bc := s.check_budget(c)!
+	if !bc.fits_budget {
+		if s.cfg.fallback == .recommend_provider {
+			return errors.new_literal(err_fallback_required, .unavailable, 'circuit exceeds classical budget; provider fallback recommended')
+		}
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'circuit exceeds classical RAM or qubit budget')
+	}
+	if s.cfg.mode == .density_matrix {
+		mut nm := noise.new_noise_model(noise.max_cptp_tolerance) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_invalid_config, .invalid_input, 'failed to initialize zero noise model')
+		}
+		res := s.sample_noisy(c, &nm, shots, seed) or {
+			nm.destroy()
+			return err
+		}
+		nm.destroy()
+		return res
+	}
+	terminal_only := (is_terminal_z_only_int(c)!) == 1
+	mut rng := random.seeded(random.seed_from_u64(seed), s.cfg.rng_algo) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'failed to initialize seeded rng')
+	}
+	mut counts_map := map[u64]u64{}
+	defer {
+		unsafe {
+			counts_map.free()
+		}
+	}
+	n_ops := c.op_count()
+	if terminal_only {
+		mut sv := new_state_vector(c.num_qubits(), s.cfg.limits)!
+		for i in 0 .. n_ops {
+			op := c.op_at(i) or {
+				sv.destroy()
+				return map_quantum_error(err)
+			}
+			if op.kind.is_unitary() {
+				sv.apply_unitary_unchecked(op) or {
+					sv.destroy()
+					return err
+				}
+			}
+		}
+		_ = sv.check_normalized(s.cfg.limits.norm_tolerance) or {
+			sv.destroy()
+			return err
+		}
+		mut cdf := []f64{len: sv.state_dim}
+		cdf.flags.set(.noslices)
+		mut total := 0.0
+		for i in 0 .. sv.state_dim {
+			total += sv.amps[i].norm_sq()
+			cdf[i] = total
+		}
+		sv.destroy()
+		if !math.is_finite(total) || total <= 0.0 {
+			unsafe {
+				cdf.free()
+			}
+			return errors.new_literal(err_norm_violation, .corrupt, 'non-finite or zero state norm')
+		}
+		for _ in 0 .. shots {
+			idx := sample_cdf_index(cdf, total, mut rng) or {
+				unsafe {
+					cdf.free()
+				}
+				return err
+			}
+			mut bs := u64(0)
+			for i in 0 .. n_ops {
+				op := c.op_at(i) or {
+					unsafe {
+						cdf.free()
+					}
+					return map_quantum_error(err)
+				}
+				if op.kind == .measure {
+					bit := (u64(idx) >> u64(op.q0)) & 1
+					if bit == 1 {
+						bs |= (u64(1) << u64(op.cbit))
+					} else {
+						bs &= ~(u64(1) << u64(op.cbit))
+					}
+				}
+			}
+			counts_map[bs] = counts_map[bs] + 1
+		}
+		unsafe {
+			cdf.free()
+		}
+	} else {
+		mut sv := new_state_vector(c.num_qubits(), s.cfg.limits)!
+		for shot in 0 .. shots {
+			if shot > 0 {
+				for i in 0 .. sv.state_dim {
+					sv.amps[i] = quantum.complex_zero()
+				}
+				sv.amps[0] = quantum.complex_one()
+			}
+			mut cbits := sv.apply_circuit(c, mut rng) or {
+				sv.destroy()
+				return err
+			}
+			mut bs := u64(0)
+			for k in 0 .. cbits.len {
+				if cbits[k] != 0 {
+					bs |= (u64(1) << u64(k))
+				}
+			}
+			unsafe {
+				cbits.free()
+			}
+			counts_map[bs] = counts_map[bs] + 1
+		}
+		sv.destroy()
+	}
+	return build_measurement_summary(c.num_cbits(), shots, seed, counts_map)
 }
 
 // sample_noisy runs c under density-matrix noise model for shots trials with deterministic seed.
 pub fn (s &Simulator) sample_noisy(c &quantum.Circuit, model &noise.NoiseModel, shots int, seed u64) !MeasurementSummary {
-	_ = s
-	_ = c
-	_ = model
-	_ = shots
-	_ = seed
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !s.is_valid() || !c.is_valid() || !model.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized simulator, circuit, or noise model')
+	}
+	model.validate() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid noise model')
+	}
+	c.validate() or { return map_quantum_error(err) }
+	if shots <= 0 || shots > s.cfg.limits.max_shots {
+		return errors.new_literal(err_invalid_shots, .invalid_input, 'shots must be in 1..max_shots')
+	}
+	if c.num_cbits() > max_summary_cbits {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'circuit classical bits exceed max_summary_cbits')
+	}
+	_, fits := check_density_budget(c.num_qubits(), s.cfg.limits)!
+	if !fits {
+		if s.cfg.fallback == .recommend_provider {
+			return errors.new_literal(err_fallback_required, .unavailable, 'circuit exceeds density-matrix budget; provider fallback recommended')
+		}
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'circuit exceeds density-matrix RAM or qubit budget')
+	}
+	terminal_only := (is_terminal_z_only_int(c)!) == 1
+	mut rng := random.seeded(random.seed_from_u64(seed), s.cfg.rng_algo) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'failed to initialize seeded rng')
+	}
+	mut counts_map := map[u64]u64{}
+	defer {
+		unsafe {
+			counts_map.free()
+		}
+	}
+	n_ops := c.op_count()
+	p_ro := model.readout_error_p()
+	tol := s.cfg.limits.norm_tolerance
+	if terminal_only {
+		mut dm := new_density_matrix(c.num_qubits(), s.cfg.limits)!
+		dm.apply_circuit_noisy(c, model) or {
+			dm.destroy()
+			return err
+		}
+		tr := dm.trace() or {
+			dm.destroy()
+			return err
+		}
+		if !math.is_finite(tr.re) || !math.is_finite(tr.im) || math.abs(tr.re - 1.0) > tol
+			|| math.abs(tr.im) > tol {
+			dm.destroy()
+			return errors.new_literal(err_norm_violation, .corrupt, 'density matrix trace outside tolerance')
+		}
+		herm := dm.check_hermitian_int(tol) or {
+			dm.destroy()
+			return err
+		}
+		if herm == 0 {
+			dm.destroy()
+			return errors.new_literal(err_norm_violation, .corrupt, 'density matrix failed Hermiticity check')
+		}
+		mut cdf := []f64{len: dm.state_dim}
+		cdf.flags.set(.noslices)
+		mut total := 0.0
+		for i in 0 .. dm.state_dim {
+			mut p := dm.entries[i * dm.state_dim + i].re
+			if p < 0.0 && p >= -tol {
+				p = 0.0
+			} else if p < 0.0 || !math.is_finite(p) {
+				dm.destroy()
+				unsafe {
+					cdf.free()
+				}
+				return errors.new_literal(err_norm_violation, .corrupt, 'negative or non-finite diagonal probability')
+			}
+			total += p
+			cdf[i] = total
+		}
+		dm.destroy()
+		if !math.is_finite(total) || total <= 0.0 {
+			unsafe {
+				cdf.free()
+			}
+			return errors.new_literal(err_norm_violation, .corrupt, 'non-finite or zero density trace')
+		}
+		for _ in 0 .. shots {
+			idx := sample_cdf_index(cdf, total, mut rng) or {
+				unsafe {
+					cdf.free()
+				}
+				return err
+			}
+			mut bs := u64(0)
+			for i in 0 .. n_ops {
+				op := c.op_at(i) or {
+					unsafe {
+						cdf.free()
+					}
+					return map_quantum_error(err)
+				}
+				if op.kind == .measure {
+					mut bit := (u64(idx) >> u64(op.q0)) & 1
+					if p_ro > 0.0 {
+						u_ro := rng.next_f64_unit() or {
+							errors.destroy_error(err)
+							unsafe {
+								cdf.free()
+							}
+							return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during readout noise')
+						}
+						if u_ro < p_ro {
+							bit ^= 1
+						}
+					}
+					if bit == 1 {
+						bs |= (u64(1) << u64(op.cbit))
+					} else {
+						bs &= ~(u64(1) << u64(op.cbit))
+					}
+				}
+			}
+			counts_map[bs] = counts_map[bs] + 1
+		}
+		unsafe {
+			cdf.free()
+		}
+	} else {
+		mut dm := new_density_matrix(c.num_qubits(), s.cfg.limits)!
+		has_1q := model.has_single_qubit_channel()
+		ch_1q := if has_1q {
+			model.single_qubit_channel() or {
+				errors.destroy_error(err)
+				dm.destroy()
+				return errors.new_literal(err_invalid_config, .invalid_input, 'invalid 1q noise channel')
+			}
+		} else {
+			noise.Channel{}
+		}
+		p2q := model.two_qubit_depolarizing_p()
+		for shot in 0 .. shots {
+			if shot > 0 {
+				for i in 0 .. dm.entries.len {
+					dm.entries[i] = quantum.complex_zero()
+				}
+				dm.entries[0] = quantum.complex_one()
+			}
+			mut bs := u64(0)
+			for i in 0 .. n_ops {
+				op := c.op_at(i) or {
+					dm.destroy()
+					return map_quantum_error(err)
+				}
+				if op.kind.is_unitary() {
+					dm.apply_unitary_unchecked(op) or {
+						dm.destroy()
+						return err
+					}
+					arity := op.kind.arity()
+					if arity == 1 && has_1q {
+						dm.apply_channel(op.q0, ch_1q) or {
+							dm.destroy()
+							return err
+						}
+					} else if arity == 2 && p2q > 0.0 {
+						dm.apply_2q_depolarizing(op.q0, op.q1, p2q)
+					}
+				} else if op.kind == .barrier {
+					continue
+				} else if op.kind == .reset {
+					dm.reset_qubit(op.q0)
+				} else if op.kind == .measure {
+					mut bit := 0
+					match op.basis {
+						.z {
+							bit = dm.measure_z_projective(op.q0, mut rng) or {
+								dm.destroy()
+								return err
+							}
+						}
+						.x {
+							dm.apply_unitary_unchecked(quantum.Operation{
+								kind: .h
+								q0:   op.q0
+							}) or {
+								dm.destroy()
+								return err
+							}
+							bit = dm.measure_z_projective(op.q0, mut rng) or {
+								dm.destroy()
+								return err
+							}
+							dm.apply_unitary_unchecked(quantum.Operation{
+								kind: .h
+								q0:   op.q0
+							}) or {
+								dm.destroy()
+								return err
+							}
+						}
+						.y {
+							dm.apply_unitary_unchecked(quantum.Operation{
+								kind: .sdg
+								q0:   op.q0
+							}) or {
+								dm.destroy()
+								return err
+							}
+							dm.apply_unitary_unchecked(quantum.Operation{
+								kind: .h
+								q0:   op.q0
+							}) or {
+								dm.destroy()
+								return err
+							}
+							bit = dm.measure_z_projective(op.q0, mut rng) or {
+								dm.destroy()
+								return err
+							}
+							dm.apply_unitary_unchecked(quantum.Operation{
+								kind: .h
+								q0:   op.q0
+							}) or {
+								dm.destroy()
+								return err
+							}
+							dm.apply_unitary_unchecked(quantum.Operation{
+								kind: .s
+								q0:   op.q0
+							}) or {
+								dm.destroy()
+								return err
+							}
+						}
+						.unset {
+							dm.destroy()
+							return errors.new_literal(err_invalid_config, .invalid_input, 'measurement basis is unset')
+						}
+					}
+					if p_ro > 0.0 {
+						u_ro := rng.next_f64_unit() or {
+							errors.destroy_error(err)
+							dm.destroy()
+							return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during readout noise')
+						}
+						if u_ro < p_ro {
+							bit ^= 1
+						}
+					}
+					if bit == 1 {
+						bs |= (u64(1) << u64(op.cbit))
+					} else {
+						bs &= ~(u64(1) << u64(op.cbit))
+					}
+				}
+			}
+			counts_map[bs] = counts_map[bs] + 1
+		}
+		dm.destroy()
+	}
+	return build_measurement_summary(c.num_cbits(), shots, seed, counts_map)
 }
 
 // destroy invalidates s idempotently under -gc none.

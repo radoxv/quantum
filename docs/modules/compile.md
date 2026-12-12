@@ -60,6 +60,6 @@ basis decomposition (`decompose_to_basis`), and shortest-path SWAP routing
 - After the pass pipeline completes, postconditions verify every emitted
   operation against `max_compiled_ops`, `basis` (when `decompose_to_basis` ran),
   and directed/undirected `topology` edges (when `route_swaps` ran).
-- Equivalence holds up to global phase and `final_layout` permutation (target
-  for Phase 4 `compile_laws_test.v` against `quantum.sim.StateVector`).
+- Equivalence holds up to global phase and `final_layout` permutation (verified
+  in `compile_laws_test.v` against an independent $2^n$ statevector oracle).
 - Single owner; call `destroy()` idempotently under `-gc none`.

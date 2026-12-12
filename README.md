@@ -197,8 +197,7 @@ fn run_tour() ! {
 }
 ```
 
-Once Phase 4 implementation lands, run the full multi-module test suite and
-example from the repository checkout:
+Run the full multi-module test suite and example from the repository checkout:
 
 ```sh
 V_C_ERROR_BUG_REPORT_DISABLED=1 make test
@@ -228,9 +227,8 @@ V_C_ERROR_BUG_REPORT_DISABLED=1 make test
 ## Verification & Development
 
 Native CI invokes the shared `radoxv/.github` workflow pinned in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml). Once implementation and
-tests are in place, run the full local gate (9 contracts / 99 cases in
-`.drift/contracts/`):
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml). Run the full local gate
+(9 contracts / 99 cases in `.drift/contracts/`):
 
 ```sh
 make check

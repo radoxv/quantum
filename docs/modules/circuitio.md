@@ -3,7 +3,7 @@
 - **V6 Surface:** `quantum.io` (P2) — renamed to `circuitio` to avoid shadowing `vlib/io` (matching `tasks.byteio`)
 - **Import:** `import quantum.circuitio`
 - **Layer:** 1
-- **Allowed runtime imports:** `quantum`, `base.errors`, `codec`, `codec.json`, `math`
+- **Allowed runtime imports:** `quantum`, `base.errors`, `codec`, `codec.json`, `math`, `strconv`
 - **Error code range:** `210100..210199`
 
 ## Responsibility
@@ -49,10 +49,17 @@ explicitly separating unsupported features from invalid syntax.
   `enforce_circuit` fails closed with `err_profile_violation` when incompatible.
 - `ParseResult` encapsulates its owned `Circuit` privately (`clone_circuit()` /
   invalidating `take_circuit()`) to prevent shallow-copy double-free under `-gc none`.
-- Unsupported control flow (`if`, `for`, `while`, `switch`) and custom `gate`
-  declarations always return `err_unsupported_feature` with exact 1-based
-  `(line, column)` and `DiagnosticKind.unsupported_*`, never conflated with
-  `err_syntax_invalid`.
+- **Supported OpenQASM subset & dialect isolation:** `.openqasm_2` requires
+  `OPENQASM 2.0;`, `qreg`/`creg`, `measure q[i] -> c[j];`, and optional
+  `include "qelib1.inc";` (also accepts OpenQASM 2 built-ins `U(...)` and `CX`);
+  `.openqasm_3` requires `OPENQASM 3;` or `OPENQASM 3.0;`, `qubit[n]`/`bit[n]`,
+  `c[j] = measure q[i];`, and optional `include "stdgates.inc";`. Cross-dialect
+  syntax fails closed (`err_syntax_invalid`); unsupported includes, bare register
+  broadcasts (`h q;`, `measure q -> c;`), custom `gate` declarations, and
+  control flow (`if`/`for`/`while`/`switch`) fail closed with
+  `err_unsupported_feature` and 1-based `(line, column)`.
+- Angle formatting and parsing use `strconv.f64_to_str_l` and `strconv.atof64`
+  (normalizing `-0.0` to `0.0`) for exact binary64 round-trip fidelity.
 - Input byte and line bounds are checked before parser allocation.
 - `write_qasm_into` and `write_qir_manifest_json_into` stage output and check
   `dst.len` before mutating a single byte of `dst` (error atomicity).

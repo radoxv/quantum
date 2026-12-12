@@ -51,11 +51,12 @@ confidence intervals, latency, and throughput.
 - **External decoder isolation & verification:** `caller_attests_review` is an
   explicit caller attestation (not independent audit proof or sandbox isolation).
   `new_decoder` runs a zero-syndrome conformance smoke-check on external
-  adapters, and `Decoder.decode` invokes `DecodeFn` on an isolated scratch
-  `BitSet`, verifies `status`, `iterations <= max_iterations`, and syndrome
-  satisfaction `H * scratch == syndrome`, and computes `correction_weight` and
-  `logical_flip` independently before committing to `dst` (leaving `dst`
-  untouched on any failure).
+  adapters (requiring both zero residual syndrome AND zero logical parity), and
+  `Decoder.decode` invokes `DecodeFn` on an isolated scratch `BitSet`, verifies
+  `status`, `iterations <= max_iterations`, and syndrome satisfaction
+  `H * scratch == syndrome` on `.converged`, and commits `scratch` to `dst` ONLY
+  on `.converged` (clearing `dst` and returning zero weight/no flip on
+  `.uncorrectable`/`.limit_exceeded`, and leaving `dst` untouched on any error).
 - **Non-transfer benchmarking & timing safety:** `Decoder.evaluate` borrows
   `syndromes` read-only (never retaining or destroying elements), counts
   `.uncorrectable` and `.limit_exceeded` as logical errors in `logical_errors /

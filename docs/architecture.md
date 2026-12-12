@@ -49,7 +49,7 @@ and verified by `python3 tools/check_imports.py`:
 - `radoxv/observe`: `observe` (`ClockRef`)
 - `radoxv/security`: `security.secrets` (`SecretBytes`)
 - `radoxv/wire`: `wire` (`Endpoint`, `TlsPolicy`, `parse_endpoint`), `wire.http` (`HttpLimits`)
-- Audited `vlib` only: `math`, `sync.stdatomic`
+- Audited `vlib` only: `math`, `strconv`, `sync.stdatomic`
 
 Forbidden in production: `drift_v`, `log` (`vlib/log`), and all lateral or
 higher-layer repositories (`ai`, `app`, `compute`, `energy`, `geometry`, `iot`,

@@ -55,6 +55,7 @@ ALLOWED_RUNTIME_IMPORTS = {
         'codec',
         'codec.json',
         'math',
+        'strconv',
     },
     'quantum.noise': {
         'quantum',

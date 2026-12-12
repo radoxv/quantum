@@ -24,6 +24,7 @@ mut:
 	submitted   int
 	last_crc32c u32
 	token_len   int
+	tmp_jid     provider.JobId
 }
 
 fn demo_token_probe(raw []u8, user_data voidptr) ! {
@@ -50,11 +51,14 @@ fn demo_submit(self voidptr, mut ctx bctx.Context, env provider.ProviderCallEnv,
 	}
 	st.last_crc32c = bits.crc32c(qb)
 	st.submitted++
-	mut jid := provider.new_job_id('job-001', 'demo-cloud', idem_key)!
-	defer {
-		jid.destroy()
+	st.tmp_jid.destroy()
+	st.tmp_jid = provider.new_job_id('job-001', 'demo-cloud', idem_key)!
+	reply := provider.new_submit_reply_accepted(&st.tmp_jid) or {
+		st.tmp_jid.destroy()
+		return err
 	}
-	return provider.new_submit_reply_accepted(&jid)
+	st.tmp_jid.destroy()
+	return reply
 }
 
 fn demo_status(self voidptr, mut ctx bctx.Context, env provider.ProviderCallEnv, id &provider.JobId) !provider.JobStatus {
@@ -93,6 +97,10 @@ fn demo_result(self voidptr, mut ctx bctx.Context, env provider.ProviderCallEnv,
 	}
 	return provider.new_job_result(id, 'demo-qpu-1', 'demo-cloud', 128, counts, resources.measured_cost(1280),
 		ts, st.last_crc32c, 0.95)
+}
+
+fn bitset_test_bit(b &bitset.BitSet, idx int) bool {
+	return b.test(idx) or { false }
 }
 
 fn run_demo() ! {
@@ -246,7 +254,7 @@ fn run_demo() ! {
 		corr.destroy()
 	}
 	outcome := dec.decode(&syn, mut corr)!
-	assert outcome.status == .converged && corr.test(1)!
+	assert outcome.status == .converged && bitset_test_bit(&corr, 1)
 
 	mut state := DemoBackendState{}
 	clk := observe.system_clock_ref(.system_utc)!

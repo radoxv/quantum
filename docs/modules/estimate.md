@@ -44,8 +44,12 @@ unconditional hardware forecasts.
 
 - **Fault-tolerant distance search:** enforces $0 < p < p_{\text{th}} < 1$ and
   finds the smallest odd $d \in [3, \text{max\_code\_distance}]$ satisfying
-  $N_{\text{logical}} \cdot N_{\text{cycles}} \cdot \text{prefactor} \cdot (p / p_{\text{th}})^{(d+1)/2} \le \text{budget.logical}$
-  (failing closed with `err_limit_exceeded` if no odd $d \le 1001$ suffices).
+  $N_{\text{logical}} \cdot N_{\text{cycles}} \cdot d \cdot \text{prefactor} \cdot (p / p_{\text{th}})^{(d+1)/2} \le \text{budget.logical}$
+  (where $N_{\text{cycles}} \cdot d$ is the total physical QEC round count; failing
+  closed with `err_limit_exceeded` if no odd $d \le 1001$ suffices).
+- **Toffoli (`CCX`) extraction:** `extract_logical_resources` accounts for each
+  `CCX` gate as `7` T-gates + `8` Clifford gates (`t_depth` +4) matching the
+  standard Clifford+T Toffoli decomposition in `quantum.compile`.
 - **All three budget components enter the model:**
   - `budget.rotations`: each arbitrary rotation synthesizes
     $\lceil \text{rotation\_synthesis\_factor} \cdot \max(1.0, \log_2(N_{\text{rot}} / \text{budget.rotations})) \rceil$

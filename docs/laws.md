@@ -1,8 +1,8 @@
 # Mathematical Laws & Independent Oracles — `radoxv/quantum`
 
-This document specifies the target mathematical laws and independent oracles
-that Phase 4 unit and law test suites (`*_laws_test.v`) verify using pinned
-deterministic seeds without duplicating internal production predicates.
+Every module pairs unit/boundary tests with law and model-based suites
+(`*_laws_test.v`) driven by pinned deterministic seeds and independent oracles
+that never duplicate internal production predicates.
 
 ## 1. `quantum` (Root — Gate-Based IR)
 

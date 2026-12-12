@@ -7,6 +7,7 @@ module noise
 import base.clock
 import base.errors
 import kernels.stats
+import math
 import quantum
 
 // Local stable error codes for quantum.noise (210600..210699).
@@ -78,58 +79,262 @@ pub struct Channel {
 	ready     bool
 }
 
+fn kraus_identity(scale f64) KrausOp {
+	z := quantum.complex_zero()
+	s := quantum.Complex{
+		re: scale
+		im: 0.0
+	}
+	return KrausOp{
+		k00: s
+		k01: z
+		k10: z
+		k11: s
+	}
+}
+
+fn kraus_pauli_x(scale f64) KrausOp {
+	z := quantum.complex_zero()
+	s := quantum.Complex{
+		re: scale
+		im: 0.0
+	}
+	return KrausOp{
+		k00: z
+		k01: s
+		k10: s
+		k11: z
+	}
+}
+
+fn kraus_pauli_y(scale f64) KrausOp {
+	z := quantum.complex_zero()
+	return KrausOp{
+		k00: z
+		k01: quantum.Complex{
+			re: 0.0
+			im: -scale
+		}
+		k10: quantum.Complex{
+			re: 0.0
+			im: scale
+		}
+		k11: z
+	}
+}
+
+fn kraus_pauli_z(scale f64) KrausOp {
+	z := quantum.complex_zero()
+	return KrausOp{
+		k00: quantum.Complex{
+			re: scale
+			im: 0.0
+		}
+		k01: z
+		k10: z
+		k11: quantum.Complex{
+			re: -scale
+			im: 0.0
+		}
+	}
+}
+
 // depolarizing constructs a 1-qubit symmetric depolarizing channel under the total
 // Pauli error probability convention: E(rho) = (1 - p)*rho + (p/3)*(X*rho*X + Y*rho*Y + Z*rho*Z)
 // for p in [0, 1] (p = 0.75 yields the maximally mixed state I/2; p = 1 gives P(1|0) = 2/3).
 pub fn depolarizing(p f64) !Channel {
-	_ = p
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(p) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'depolarizing probability must be finite')
+	}
+	if p < 0.0 || p > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'depolarizing probability must be in [0, 1]')
+	}
+	a := math.sqrt(1.0 - p)
+	b := math.sqrt(p / 3.0)
+	return Channel{
+		ch_kind:   .depolarizing
+		kraus_len: 4
+		k0:        kraus_identity(a)
+		k1:        kraus_pauli_x(b)
+		k2:        kraus_pauli_y(b)
+		k3:        kraus_pauli_z(b)
+		ready:     true
+	}
 }
 
 // bit_flip constructs a 1-qubit Pauli-X bit-flip channel with probability p in [0, 1].
 pub fn bit_flip(p f64) !Channel {
-	_ = p
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(p) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'bit_flip probability must be finite')
+	}
+	if p < 0.0 || p > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'bit_flip probability must be in [0, 1]')
+	}
+	return Channel{
+		ch_kind:   .bit_flip
+		kraus_len: 2
+		k0:        kraus_identity(math.sqrt(1.0 - p))
+		k1:        kraus_pauli_x(math.sqrt(p))
+		ready:     true
+	}
 }
 
 // phase_flip constructs a 1-qubit Pauli-Z phase-flip channel with probability p in [0, 1].
 pub fn phase_flip(p f64) !Channel {
-	_ = p
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(p) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'phase_flip probability must be finite')
+	}
+	if p < 0.0 || p > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'phase_flip probability must be in [0, 1]')
+	}
+	return Channel{
+		ch_kind:   .phase_flip
+		kraus_len: 2
+		k0:        kraus_identity(math.sqrt(1.0 - p))
+		k1:        kraus_pauli_z(math.sqrt(p))
+		ready:     true
+	}
 }
 
 // bit_phase_flip constructs a 1-qubit Pauli-Y error channel with probability p in [0, 1].
 pub fn bit_phase_flip(p f64) !Channel {
-	_ = p
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(p) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'bit_phase_flip probability must be finite')
+	}
+	if p < 0.0 || p > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'bit_phase_flip probability must be in [0, 1]')
+	}
+	return Channel{
+		ch_kind:   .bit_phase_flip
+		kraus_len: 2
+		k0:        kraus_identity(math.sqrt(1.0 - p))
+		k1:        kraus_pauli_y(math.sqrt(p))
+		ready:     true
+	}
 }
 
 // amplitude_damping constructs a 1-qubit T1 relaxation channel with damping gamma in [0, 1].
 pub fn amplitude_damping(gamma f64) !Channel {
-	_ = gamma
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(gamma) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'amplitude_damping gamma must be finite')
+	}
+	if gamma < 0.0 || gamma > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'amplitude_damping gamma must be in [0, 1]')
+	}
+	z := quantum.complex_zero()
+	one := quantum.complex_one()
+	return Channel{
+		ch_kind:   .amplitude_damping
+		kraus_len: 2
+		k0:        KrausOp{
+			k00: one
+			k01: z
+			k10: z
+			k11: quantum.Complex{
+				re: math.sqrt(1.0 - gamma)
+				im: 0.0
+			}
+		}
+		k1:        KrausOp{
+			k00: z
+			k01: quantum.Complex{
+				re: math.sqrt(gamma)
+				im: 0.0
+			}
+			k10: z
+			k11: z
+		}
+		ready:     true
+	}
 }
 
 // phase_damping constructs a 1-qubit pure dephasing channel with parameter lam in [0, 1].
 pub fn phase_damping(lam f64) !Channel {
-	_ = lam
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(lam) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'phase_damping lambda must be finite')
+	}
+	if lam < 0.0 || lam > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'phase_damping lambda must be in [0, 1]')
+	}
+	z := quantum.complex_zero()
+	one := quantum.complex_one()
+	return Channel{
+		ch_kind:   .phase_damping
+		kraus_len: 2
+		k0:        KrausOp{
+			k00: one
+			k01: z
+			k10: z
+			k11: quantum.Complex{
+				re: math.sqrt(1.0 - lam)
+				im: 0.0
+			}
+		}
+		k1:        KrausOp{
+			k00: z
+			k01: z
+			k10: z
+			k11: quantum.Complex{
+				re: math.sqrt(lam)
+				im: 0.0
+			}
+		}
+		ready:     true
+	}
 }
 
 // pauli_channel constructs a general 1-qubit Pauli channel with px, py, pz >= 0 and px+py+pz <= 1.
 pub fn pauli_channel(px f64, py f64, pz f64) !Channel {
-	_ = px
-	_ = py
-	_ = pz
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(px) || !math.is_finite(py) || !math.is_finite(pz) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'pauli probabilities must be finite')
+	}
+	if px < 0.0 || py < 0.0 || pz < 0.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'pauli probabilities must be non-negative')
+	}
+	sum_p := px + py + pz
+	if !math.is_finite(sum_p) || sum_p > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'pauli probability sum must not exceed 1.0')
+	}
+	p0 := 1.0 - sum_p
+	return Channel{
+		ch_kind:   .pauli_1q
+		kraus_len: 4
+		k0:        kraus_identity(math.sqrt(p0))
+		k1:        kraus_pauli_x(math.sqrt(px))
+		k2:        kraus_pauli_y(math.sqrt(py))
+		k3:        kraus_pauli_z(math.sqrt(pz))
+		ready:     true
+	}
 }
 
 // from_kraus_1q constructs a custom 1-qubit channel from 1..4 Kraus operators after
 // verifying trace-preserving completeness ||sum_k K_k^dag K_k - I||_F <= tol.
 pub fn from_kraus_1q(ops []KrausOp, tol f64) !Channel {
-	_ = ops
-	_ = tol
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !math.is_finite(tol) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'cptp tolerance must be finite')
+	}
+	if tol <= 0.0 || tol > max_cptp_tolerance {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'cptp tolerance must be in (0, max_cptp_tolerance]')
+	}
+	if ops.len < 1 || ops.len > 4 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'kraus operator count must be 1..4')
+	}
+	for op in ops {
+		if !op.is_finite() {
+			return errors.new_literal(err_non_finite_param, .invalid_input, 'kraus operator contains non-finite entry')
+		}
+	}
+	ch := Channel{
+		ch_kind:   .kraus_1q
+		kraus_len: ops.len
+		k0:        ops[0]
+		k1:        if ops.len > 1 { ops[1] } else { KrausOp{} }
+		k2:        if ops.len > 2 { ops[2] } else { KrausOp{} }
+		k3:        if ops.len > 3 { ops[3] } else { KrausOp{} }
+		ready:     true
+	}
+	_ = ch.verify_cptp(tol)!
+	return ch
 }
 
 // is_valid reports whether ch is a validated CPTP channel.
@@ -149,16 +354,55 @@ pub fn (ch Channel) kraus_count() int {
 
 // kraus_at returns the KrausOp at 0 <= index < kraus_count().
 pub fn (ch Channel) kraus_at(index int) !KrausOp {
-	_ = ch
-	_ = index
-	return errors.new_literal(err_out_of_bounds, .unsupported, 'not implemented')
+	if !ch.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized channel')
+	}
+	if index < 0 || index >= ch.kraus_len {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'kraus index out of bounds')
+	}
+	match index {
+		0 { return ch.k0 }
+		1 { return ch.k1 }
+		2 { return ch.k2 }
+		3 { return ch.k3 }
+		else {
+			return errors.new_literal(err_out_of_bounds, .invalid_input, 'kraus index out of bounds')
+		}
+	}
 }
 
 // verify_cptp computes ||sum_k K_k^dag K_k - I||_F and fails closed if > tol.
 pub fn (ch Channel) verify_cptp(tol f64) !f64 {
-	_ = ch
-	_ = tol
-	return errors.new_literal(err_non_cptp_channel, .unsupported, 'not implemented')
+	if !ch.is_valid() {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'invalid or uninitialized channel')
+	}
+	if !math.is_finite(tol) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'cptp tolerance must be finite')
+	}
+	if tol <= 0.0 || tol > max_cptp_tolerance {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'cptp tolerance must be in (0, max_cptp_tolerance]')
+	}
+	mut m00 := quantum.complex_zero()
+	mut m01 := quantum.complex_zero()
+	mut m10 := quantum.complex_zero()
+	mut m11 := quantum.complex_zero()
+	for i in 0 .. ch.kraus_len {
+		k := ch.kraus_at(i)!
+		if !k.is_finite() {
+			return errors.new_literal(err_non_finite_param, .invalid_input, 'kraus operator contains non-finite entry')
+		}
+		m00 = m00.add(k.k00.conj().mul(k.k00).add(k.k10.conj().mul(k.k10)))
+		m01 = m01.add(k.k00.conj().mul(k.k01).add(k.k10.conj().mul(k.k11)))
+		m10 = m10.add(k.k01.conj().mul(k.k00).add(k.k11.conj().mul(k.k10)))
+		m11 = m11.add(k.k01.conj().mul(k.k01).add(k.k11.conj().mul(k.k11)))
+	}
+	d00 := m00.sub(quantum.complex_one())
+	d11 := m11.sub(quantum.complex_one())
+	res := math.sqrt(d00.norm_sq() + m01.norm_sq() + m10.norm_sq() + d11.norm_sq())
+	if !math.is_finite(res) || res > tol {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'channel fails CPTP completeness')
+	}
+	return res
 }
 
 // CalibrationConfig supplies explicit parameters for constructing a Calibration record.
@@ -178,8 +422,27 @@ pub:
 // validate verifies non-empty provider_id, valid timestamp, positive T1/T2 with T2 <= 2*T1,
 // positive max_age_sec, and error rates in [0, 1].
 pub fn (c CalibrationConfig) validate() ! {
-	_ = c
-	return errors.new_literal(err_invalid_calibration, .unsupported, 'not implemented')
+	if !math.is_finite(c.t1_ns) || !math.is_finite(c.t2_ns)
+		|| !math.is_finite(c.single_qubit_error) || !math.is_finite(c.two_qubit_error)
+		|| !math.is_finite(c.readout_error) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'calibration parameters must be finite')
+	}
+	if c.provider_id.len == 0 {
+		return errors.new_literal(err_invalid_calibration, .invalid_input, 'provider_id must not be empty')
+	}
+	if !c.calibrated_at.is_valid() {
+		return errors.new_literal(err_invalid_calibration, .invalid_input, 'calibrated_at timestamp must be valid')
+	}
+	if c.max_age_sec <= 0 {
+		return errors.new_literal(err_invalid_calibration, .invalid_input, 'max_age_sec must be positive')
+	}
+	if c.t1_ns <= 0.0 || c.t2_ns <= 0.0 || c.t2_ns > 2.0 * c.t1_ns {
+		return errors.new_literal(err_invalid_calibration, .invalid_input, 'coherence times must satisfy T1 > 0, T2 > 0, T2 <= 2*T1')
+	}
+	if c.single_qubit_error < 0.0 || c.single_qubit_error > 1.0 || c.two_qubit_error < 0.0
+		|| c.two_qubit_error > 1.0 || c.readout_error < 0.0 || c.readout_error > 1.0 {
+		return errors.new_literal(err_invalid_calibration, .invalid_input, 'calibration error rates must be in [0, 1]')
+	}
 }
 
 // Calibration holds owned, validated hardware/model calibration metadata.
@@ -199,8 +462,18 @@ mut:
 
 // new_calibration validates cfg and clones provider_id into an owned Calibration.
 pub fn new_calibration(cfg CalibrationConfig) !Calibration {
-	_ = cfg
-	return errors.new_literal(err_invalid_calibration, .unsupported, 'not implemented')
+	cfg.validate()!
+	return Calibration{
+		initialized: true
+		prov_id:     cfg.provider_id.clone()
+		cal_ts:      cfg.calibrated_at
+		max_age_s:   cfg.max_age_sec
+		t1:          cfg.t1_ns
+		t2:          cfg.t2_ns
+		err_1q:      cfg.single_qubit_error
+		err_2q:      cfg.two_qubit_error
+		err_ro:      cfg.readout_error
+	}
 }
 
 // is_valid reports whether c is initialized and not destroyed.
@@ -250,19 +523,51 @@ pub fn (c &Calibration) readout_error() f64 {
 
 // is_fresh_at reports whether now is within [calibrated_at, calibrated_at + max_age_sec].
 pub fn (c &Calibration) is_fresh_at(now clock.Timestamp) !bool {
-	_ = c
-	_ = now
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !c.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized calibration')
+	}
+	if !now.is_valid() {
+		return errors.new_literal(err_invalid_calibration, .invalid_input, 'now timestamp must be valid')
+	}
+	cal_sec := c.cal_ts.unix_seconds()
+	cal_nsec := c.cal_ts.nanoseconds()
+	now_sec := now.unix_seconds()
+	now_nsec := now.nanoseconds()
+	if now_sec < cal_sec || (now_sec == cal_sec && now_nsec < cal_nsec) {
+		return false
+	}
+	if cal_sec > 0 && c.max_age_s > max_i64 - cal_sec {
+		return true
+	}
+	end_sec := cal_sec + c.max_age_s
+	return now_sec < end_sec || (now_sec == end_sec && now_nsec <= cal_nsec)
 }
 
 // clone creates an independent owned copy of c.
 pub fn (c &Calibration) clone() !Calibration {
-	_ = c
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !c.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized calibration')
+	}
+	return Calibration{
+		initialized: true
+		prov_id:     c.prov_id.clone()
+		cal_ts:      c.cal_ts
+		max_age_s:   c.max_age_s
+		t1:          c.t1
+		t2:          c.t2
+		err_1q:      c.err_1q
+		err_2q:      c.err_2q
+		err_ro:      c.err_ro
+	}
 }
 
 // destroy releases owned calibration strings idempotently under -gc none.
 pub fn (mut c Calibration) destroy() {
+	if c.initialized {
+		unsafe {
+			c.prov_id.free()
+		}
+	}
 	c = Calibration{}
 }
 
@@ -282,8 +587,16 @@ mut:
 
 // new_noise_model constructs an empty NoiseModel with explicit positive CPTP tolerance.
 pub fn new_noise_model(cptp_tol f64) !NoiseModel {
-	_ = cptp_tol
-	return errors.new_literal(err_invalid_config, .unsupported, 'not implemented')
+	if !math.is_finite(cptp_tol) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'cptp_tol must be finite')
+	}
+	if cptp_tol <= 0.0 || cptp_tol > max_cptp_tolerance {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'cptp_tol must be in (0, max_cptp_tolerance]')
+	}
+	return NoiseModel{
+		initialized: true
+		cptp_tol:    cptp_tol
+	}
 }
 
 // is_valid reports whether m is initialized and not destroyed.
@@ -293,30 +606,53 @@ pub fn (m &NoiseModel) is_valid() bool {
 
 // set_single_qubit_channel validates ch against m's CPTP tolerance and attaches it atomically.
 pub fn (mut m NoiseModel) set_single_qubit_channel(ch Channel) ! {
-	_ = m
-	_ = ch
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized noise model')
+	}
+	_ = ch.verify_cptp(m.cptp_tol)!
+	m.ch_1q = ch
+	m.has_1q = true
 }
 
 // set_two_qubit_depolarizing sets the 2-qubit depolarizing error probability p in [0, 1].
 pub fn (mut m NoiseModel) set_two_qubit_depolarizing(p f64) ! {
-	_ = m
-	_ = p
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized noise model')
+	}
+	if !math.is_finite(p) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'two-qubit depolarizing probability must be finite')
+	}
+	if p < 0.0 || p > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'two-qubit depolarizing probability must be in [0, 1]')
+	}
+	m.p_2q_depol = p
 }
 
 // set_readout_error sets the symmetric readout bit-flip probability p in [0, 0.5).
 pub fn (mut m NoiseModel) set_readout_error(p f64) ! {
-	_ = m
-	_ = p
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized noise model')
+	}
+	if !math.is_finite(p) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'readout error probability must be finite')
+	}
+	if p < 0.0 || p >= 0.5 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'readout error probability must be in [0, 0.5)')
+	}
+	m.p_readout = p
 }
 
 // set_calibration clones cal and attaches calibration provenance to m atomically.
 pub fn (mut m NoiseModel) set_calibration(cal &Calibration) ! {
-	_ = m
-	_ = cal
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized noise model')
+	}
+	cloned := cal.clone()!
+	if m.has_cal {
+		m.cal.destroy()
+	}
+	m.cal = cloned
+	m.has_cal = true
 }
 
 // has_single_qubit_channel reports whether a 1-qubit CPTP channel is configured.
@@ -326,8 +662,13 @@ pub fn (m &NoiseModel) has_single_qubit_channel() bool {
 
 // single_qubit_channel returns the configured 1-qubit CPTP channel or fails if unset.
 pub fn (m &NoiseModel) single_qubit_channel() !Channel {
-	_ = m
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized noise model')
+	}
+	if !m.has_1q {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'single-qubit channel not configured')
+	}
+	return m.ch_1q
 }
 
 // two_qubit_depolarizing_p returns the configured 2-qubit depolarizing probability.
@@ -347,20 +688,61 @@ pub fn (m &NoiseModel) has_calibration() bool {
 
 // calibration_is_fresh_at checks whether the attached calibration is fresh at timestamp now.
 pub fn (m &NoiseModel) calibration_is_fresh_at(now clock.Timestamp) !bool {
-	_ = m
-	_ = now
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() || !m.has_cal {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'noise model calibration not initialized')
+	}
+	return m.cal.is_fresh_at(now)
 }
 
 // validate re-verifies all attached channels, probabilities, and calibration metadata.
 pub fn (m &NoiseModel) validate() ! {
-	_ = m
-	return errors.new_literal(err_uninitialized, .unsupported, 'not implemented')
+	if !m.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized noise model')
+	}
+	if !math.is_finite(m.cptp_tol) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'cptp_tol must be finite')
+	}
+	if m.cptp_tol <= 0.0 || m.cptp_tol > max_cptp_tolerance {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'cptp_tol must be in (0, max_cptp_tolerance]')
+	}
+	if m.has_1q {
+		_ = m.ch_1q.verify_cptp(m.cptp_tol)!
+	}
+	if !math.is_finite(m.p_2q_depol) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'two-qubit depolarizing probability must be finite')
+	}
+	if m.p_2q_depol < 0.0 || m.p_2q_depol > 1.0 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'two-qubit depolarizing probability must be in [0, 1]')
+	}
+	if !math.is_finite(m.p_readout) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'readout error probability must be finite')
+	}
+	if m.p_readout < 0.0 || m.p_readout >= 0.5 {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'readout error probability must be in [0, 0.5)')
+	}
+	if m.has_cal {
+		if !m.cal.is_valid() {
+			return errors.new_literal(err_uninitialized, .invalid_input, 'attached calibration is uninitialized')
+		}
+		cfg := CalibrationConfig{
+			provider_id:        m.cal.prov_id
+			calibrated_at:      m.cal.cal_ts
+			max_age_sec:        m.cal.max_age_s
+			t1_ns:              m.cal.t1
+			t2_ns:              m.cal.t2
+			single_qubit_error: m.cal.err_1q
+			two_qubit_error:    m.cal.err_2q
+			readout_error:      m.cal.err_ro
+		}
+		cfg.validate()!
+	}
 }
 
 // destroy releases owned calibration data idempotently under -gc none.
 pub fn (mut m NoiseModel) destroy() {
-	m.cal.destroy()
+	if m.has_cal {
+		m.cal.destroy()
+	}
 	m = NoiseModel{}
 }
 
@@ -380,22 +762,182 @@ pub:
 // is_valid reports whether ci is a well-formed constructed confidence interval.
 pub fn (ci ConfidenceInterval) is_valid() bool {
 	return ci.ready && ci.method != .unset && ci.samples > 0
+		&& math.is_finite(ci.confidence_level) && math.is_finite(ci.estimate)
+		&& math.is_finite(ci.lower) && math.is_finite(ci.upper) && ci.lower <= ci.estimate
+		&& ci.estimate <= ci.upper
+}
+
+fn clamp_unit(v f64) f64 {
+	if v < 0.0 {
+		return 0.0
+	}
+	if v > 1.0 {
+		return 1.0
+	}
+	return v
+}
+
+// Acklam's rational approximation for the inverse standard normal CDF (accurate to < 1.15e-9 on (0, 1)).
+fn inv_norm_cdf(p f64) f64 {
+	a1 := -3.969683028665376e+01
+	a2 := 2.209460984245205e+02
+	a3 := -2.759285104469687e+02
+	a4 := 1.383577518672690e+02
+	a5 := -3.066479806614716e+01
+	a6 := 2.506628277459239e+00
+
+	b1 := -5.447609879822406e+01
+	b2 := 1.615858368580409e+02
+	b3 := -1.556989798598866e+02
+	b4 := 6.680131188771972e+01
+	b5 := -1.328068155288572e+01
+
+	c1 := -7.784894002430293e-03
+	c2 := -3.223964580411365e-01
+	c3 := -2.400758277161838e+00
+	c4 := -2.549732539343734e+00
+	c5 := 4.374664141464968e+00
+	c6 := 2.938163982698783e+00
+
+	d1 := 7.784695709041462e-03
+	d2 := 3.224671290700398e-01
+	d3 := 2.445134137142996e+00
+	d4 := 3.754408661907416e+00
+
+	p_low := 0.02425
+	p_high := 1.0 - p_low
+
+	if p < p_low {
+		q := math.sqrt(-2.0 * math.log(p))
+		return (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+	}
+	if p <= p_high {
+		q := p - 0.5
+		r := q * q
+		return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q / (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1.0)
+	}
+	q := math.sqrt(-2.0 * math.log(1.0 - p))
+	return -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
 }
 
 // proportion_ci computes a binomial confidence interval for successes out of trials.
 pub fn proportion_ci(successes u64, trials u64, confidence_level f64, method CiMethod) !ConfidenceInterval {
-	_ = successes
-	_ = trials
-	_ = confidence_level
-	_ = method
-	return errors.new_literal(err_invalid_samples, .unsupported, 'not implemented')
+	if method == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'confidence interval method must not be .unset')
+	}
+	if !math.is_finite(confidence_level) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'confidence_level must be finite')
+	}
+	if trials == 0 || successes > trials || confidence_level <= 0.0 || confidence_level >= 1.0 {
+		return errors.new_literal(err_invalid_samples, .invalid_input, 'invalid binomial samples or confidence_level')
+	}
+	n := f64(trials)
+	p_hat := f64(successes) / n
+	alpha_half := (1.0 - confidence_level) * 0.5
+	if alpha_half <= 0.0 || !math.is_finite(alpha_half) {
+		return errors.new_literal(err_invalid_samples, .invalid_input, 'confidence_level too close to 1.0')
+	}
+	z := -inv_norm_cdf(alpha_half)
+	if !math.is_finite(z) || z <= 0.0 {
+		return errors.new_literal(err_invalid_samples, .invalid_input, 'invalid quantile for confidence_level')
+	}
+	mut lower := 0.0
+	mut upper := 1.0
+	match method {
+		.wilson {
+			z2 := z * z
+			denom := 1.0 + z2 / n
+			center := p_hat + z2 / (2.0 * n)
+			half := z * math.sqrt((p_hat * (1.0 - p_hat) + z2 / (4.0 * n)) / n)
+			lower = clamp_unit((center - half) / denom)
+			upper = clamp_unit((center + half) / denom)
+		}
+		.normal_wald {
+			half := z * math.sqrt(p_hat * (1.0 - p_hat) / n)
+			lower = clamp_unit(p_hat - half)
+			upper = clamp_unit(p_hat + half)
+		}
+		.clopper_pearson_approx {
+			z2 := z * z
+			denom := 2.0 * (n + z2)
+			base := 2.0 * n * p_hat + z2
+			if successes == 0 {
+				lower = 0.0
+			} else {
+				rad_l := z2 - 1.0 / n + 4.0 * n * p_hat * (1.0 - p_hat) + (4.0 * p_hat - 2.0)
+				lower = clamp_unit((base - (z * math.sqrt(if rad_l > 0.0 { rad_l } else { 0.0 }) + 1.0)) / denom)
+			}
+			if successes == trials {
+				upper = 1.0
+			} else {
+				rad_u := z2 - 1.0 / n + 4.0 * n * p_hat * (1.0 - p_hat) - (4.0 * p_hat - 2.0)
+				upper = clamp_unit((base + (z * math.sqrt(if rad_u > 0.0 { rad_u } else { 0.0 }) + 1.0)) / denom)
+			}
+		}
+		.unset {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'confidence interval method must not be .unset')
+		}
+	}
+	if lower > p_hat {
+		lower = p_hat
+	}
+	if upper < p_hat {
+		upper = p_hat
+	}
+	if !math.is_finite(p_hat) || !math.is_finite(lower) || !math.is_finite(upper) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'proportion_ci produced non-finite output')
+	}
+	return ConfidenceInterval{
+		ready:            true
+		method:           method
+		confidence_level: confidence_level
+		samples:          trials
+		estimate:         p_hat
+		lower:            lower
+		upper:            upper
+	}
 }
 
 // mean_ci computes a normal-approximation confidence interval from kernels.stats.Moments.
 pub fn mean_ci(moments stats.Moments, confidence_level f64) !ConfidenceInterval {
-	_ = moments
-	_ = confidence_level
-	return errors.new_literal(err_invalid_samples, .unsupported, 'not implemented')
+	if !moments.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized moments')
+	}
+	if !math.is_finite(confidence_level) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'confidence_level must be finite')
+	}
+	n_u64 := moments.count()
+	if n_u64 < 2 || confidence_level <= 0.0 || confidence_level >= 1.0 {
+		return errors.new_literal(err_invalid_samples, .invalid_input, 'mean_ci requires at least 2 samples and confidence_level in (0, 1)')
+	}
+	mu := moments.mean()!
+	sd := moments.std_dev(1)!
+	if !math.is_finite(mu) || !math.is_finite(sd) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'moments mean and std_dev must be finite')
+	}
+	alpha_half := (1.0 - confidence_level) * 0.5
+	if alpha_half <= 0.0 || !math.is_finite(alpha_half) {
+		return errors.new_literal(err_invalid_samples, .invalid_input, 'confidence_level too close to 1.0')
+	}
+	z := -inv_norm_cdf(alpha_half)
+	if !math.is_finite(z) || z <= 0.0 {
+		return errors.new_literal(err_invalid_samples, .invalid_input, 'invalid quantile for confidence_level')
+	}
+	half := z * sd / math.sqrt(f64(n_u64))
+	lower := mu - half
+	upper := mu + half
+	if !math.is_finite(mu) || !math.is_finite(lower) || !math.is_finite(upper) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'mean_ci produced non-finite output')
+	}
+	return ConfidenceInterval{
+		ready:            true
+		method:           .normal_wald
+		confidence_level: confidence_level
+		samples:          n_u64
+		estimate:         mu
+		lower:            lower
+		upper:            upper
+	}
 }
 
 // MitigationResult records raw vs mitigated expectation values and amplified uncertainty.
@@ -419,22 +961,62 @@ pub fn (r MitigationResult) is_valid() bool {
 // p01 = P(meas 1 | prep 0) and p10 = P(meas 0 | prep 1), rejecting singular matrices
 // with determinant 1 - p01 - p10 <= min_det.
 pub fn mitigate_readout_1q(observed_p1 f64, p01 f64, p10 f64, raw_half_width f64, min_det f64) !MitigationResult {
-	_ = observed_p1
-	_ = p01
-	_ = p10
-	_ = raw_half_width
-	_ = min_det
-	return errors.new_literal(err_singular_mitigation, .unsupported, 'not implemented')
+	if !math.is_finite(observed_p1) || !math.is_finite(p01) || !math.is_finite(p10)
+		|| !math.is_finite(raw_half_width) || !math.is_finite(min_det) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'readout mitigation parameters must be finite')
+	}
+	if observed_p1 < 0.0 || observed_p1 > 1.0 || p01 < 0.0 || p01 > 1.0 || p10 < 0.0
+		|| p10 > 1.0 || raw_half_width < 0.0 || min_det <= 0.0 || min_det >= 1.0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'readout mitigation parameters out of valid range')
+	}
+	det := 1.0 - p01 - p10
+	if det <= min_det {
+		return errors.new_literal(err_singular_mitigation, .conflict, 'readout confusion matrix is singular or ill-conditioned')
+	}
+	mit := (observed_p1 - p01) / det
+	cond := 1.0 / det
+	hw := raw_half_width * cond
+	if !math.is_finite(mit) || !math.is_finite(hw) || !math.is_finite(cond) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'mitigate_readout_1q produced non-finite output')
+	}
+	return MitigationResult{
+		ready:                  true
+		kind:                   .readout_confusion_2x2
+		raw_estimate:           observed_p1
+		mitigated_estimate:     mit
+		uncertainty_half_width: hw
+		condition_factor:       cond
+	}
 }
 
 // extrapolate_zne_linear performs 2-point Richardson linear zero-noise extrapolation
 // from noise scale factors (scale1, val1, err1) and (scale2, val2, err2) with 0 < scale1 < scale2.
 pub fn extrapolate_zne_linear(scale1 f64, val1 f64, err1 f64, scale2 f64, val2 f64, err2 f64) !MitigationResult {
-	_ = scale1
-	_ = val1
-	_ = err1
-	_ = scale2
-	_ = val2
-	_ = err2
-	return errors.new_literal(err_singular_mitigation, .unsupported, 'not implemented')
+	if !math.is_finite(scale1) || !math.is_finite(val1) || !math.is_finite(err1)
+		|| !math.is_finite(scale2) || !math.is_finite(val2) || !math.is_finite(err2) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'ZNE extrapolation parameters must be finite')
+	}
+	if err1 < 0.0 || err2 < 0.0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'ZNE uncertainties must be non-negative')
+	}
+	if scale1 <= 0.0 || scale2 <= scale1 {
+		return errors.new_literal(err_singular_mitigation, .conflict, 'ZNE noise scales must satisfy 0 < scale1 < scale2')
+	}
+	denom := scale2 - scale1
+	w1 := scale2 / denom
+	w2 := -scale1 / denom
+	mit := w1 * val1 + w2 * val2
+	hw := math.hypot(w1 * err1, w2 * err2)
+	cond := math.abs(w1) + math.abs(w2)
+	if !math.is_finite(mit) || !math.is_finite(hw) || !math.is_finite(cond) {
+		return errors.new_literal(err_non_finite_param, .invalid_input, 'extrapolate_zne_linear produced non-finite output')
+	}
+	return MitigationResult{
+		ready:                  true
+		kind:                   .zero_noise_linear
+		raw_estimate:           val1
+		mitigated_estimate:     mit
+		uncertainty_half_width: hw
+		condition_factor:       cond
+	}
 }
