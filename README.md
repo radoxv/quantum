@@ -1,67 +1,27 @@
 # quantum
 
-[![CI](https://github.com/radoxv/quantum/actions/workflows/ci.yml/badge.svg)](https://github.com/radoxv/quantum/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![9 modules](https://img.shields.io/badge/modules-9-2ea44f.svg)](#modules)
-[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-rad--ox-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/rad-ox)
+[![CI](https://img.shields.io/github/actions/workflow/status/radoxv/quantum/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/radoxv/quantum/actions/workflows/ci.yml)
+![V 0.5.3](https://img.shields.io/badge/V-0.5.3-5D87BF?style=flat-square)
+[![License: MIT](https://img.shields.io/badge/license-MIT-455A64?style=flat-square)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-rad--ox-EA4AAA?style=flat-square&logo=githubsponsors)](https://github.com/sponsors/rad-ox)
 
-Explicit-policy quantum circuit IR, OpenQASM/QIR profile interchange, bounded
-classical statevector and density-matrix simulation, Aaronson–Gottesman Clifford
-stabilizer tableau simulation, topology-aware circuit compilation, conditional
-fault-tolerant resource estimation, CPTP noise channels and uncertainty
-quantification, QEC syndrome decoding, and remote quantum provider adapters for
-**V**.
+Quantum circuit IR, OpenQASM/QIR interchange, classical statevector and
+Clifford stabilizer simulators, topology-aware compilation, fault-tolerant
+resource estimation, CPTP noise channels, QEC decoders, and provider adapters
+for V.
 
-- **Mechanism strictly separated from policy:** zero values and `.unset` enum
-  discriminants fail closed across every limit, basis gate set, coupling
-  topology, simulator RAM ceiling, error budget, CPTP tolerance, decoder policy,
-  and backend submission option. Rejected calls never partially mutate state or
-  caller `dst` buffers.
-- **Zero `vlib` shadowing:** the V6 `quantum.io` interchange surface lives in
-  submodule `quantum.circuitio` (`circuitio/`), matching `tasks.byteio` so
-  consumers can import `io` and `quantum.circuitio` side by side without
-  shadowing `vlib/io` (verified by `make ext-probe` and `vlint`).
-- **Honest scientific & operational boundaries:**
-  - `quantum` is a classical IR and simulation library
-    (`has_physical_qubit_hardware() == false`).
-  - `quantum.sim` is classical simulation with explicit exponential RAM budgets
-    ($2^n$ statevector, $4^n$ density matrix; `is_classical_simulation() == true`)
-    and explicit fallback policy to `quantum.provider`.
-  - `quantum.stabilizer` simulates Clifford circuits in $O(n^2)$ time via
-    bit-packed Aaronson–Gottesman tableaux and rejects non-Clifford gates
-    fail-closed.
-  - `quantum.estimate` computes conditional fault-tolerant resource intervals
-    under explicit physical and architectural assumptions
-    (`is_hardware_forecast() == false`).
-  - `quantum.noise` enforces CPTP completeness ($\sum_k K_k^\dagger K_k = I$)
-    and physical coherence bounds ($T_2 \le 2 T_1$), reporting calibrated
-    freshness and explicit confidence intervals.
-  - `quantum.qec` supports built-in Repetition and CSS Steane decoders plus
-    external `DecoderProviderRef` adapters requiring explicit caller review
-    attestation (`caller_attests_review == true`) and zero-syndrome conformance
-    validation; it is not safety-certified (`is_safety_certified() == false`).
-  - `quantum.provider` isolates credentials in `security.secrets.SecretBytes`,
-    validates HTTPS/TLS and HTTP policies via `wire` and forwards them alongside
-    credentials via `ProviderCallEnv`, enforces canonical-payload idempotent
-    submission and shot/cost quotas via `base.resources` (retaining reservations
-    on unknown transport outcomes), treats cancellation as best-effort, and
-    delegates wire-level enforcement to explicit `BackendProviderRef` adapters
-    (`has_builtin_remote_transport() == false`).
-- **Dual memory mode (GC default & `-gc none`):** designed and gated for **0
-  leaks** under Linux GCC ASan/LSan/UBSan (`make lsan` and `make ext-probe`)
-  and **0 diagnostics** under `vlint` (`make lint`).
-- **Strictly acyclic Phase-07 DAG:** runtime dependencies are limited
-  exclusively to lower-layer V6 repositories declared in [`v.mod`](v.mod) and
-  pinned in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) `v_deps`,
-  audited by [`tools/check_imports.py`](tools/check_imports.py).
+- **Bounded classical simulation:** statevector ($2^n$) and density-matrix ($4^n$) runs enforce explicit RAM ceilings and qubit caps; Clifford circuits run in $O(n^2)$ via Aaronson–Gottesman tableaux.
+- **Physical & protocol guards:** noise channels check CPTP completeness and $T_2 \le 2 T_1$; remote provider credentials live in `security.secrets.SecretBytes` with TLS/HTTP policy checks.
+- **GC and `-gc none`:** owning circuits, simulators, and batches clean up via `destroy()`; Linux CI checks 0 leaks under ASan/LSan/UBSan.
 
 ## Installation
 
-Toolchain, linter, and DRIFT baselines are pinned in [`.v-version`](.v-version),
-[`tools/v-commit`](tools/v-commit), [`vlint.toml`](vlint.toml),
-[`tools/drift/cli-version`](tools/drift/cli-version), and
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml). Add `radoxv/quantum`
-and its direct dependencies to your `v.mod`:
+Install into `VMODULES` (`v install https://github.com/radoxv/quantum`), or
+declare direct dependencies in `v.mod` (exact tested refs including transitive
+deps live in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+
+<details>
+<summary><code>v.mod</code> dependencies (11 entries)</summary>
 
 ```v
 Module {
@@ -83,34 +43,23 @@ Module {
 }
 ```
 
+</details>
+
 ## Quick Start
 
-Construct a 2-qubit Bell circuit with circuit-bound `QubitId` handles, serialize
-it to OpenQASM 3 into a caller buffer, sample with both the bounded classical
-statevector simulator and the bit-packed Clifford stabilizer simulator, verify a
-CPTP depolarizing channel, and compute a repetition-code QEC syndrome under
-`-gc none`.
+Build a 2-qubit Bell circuit, sample it on the bounded statevector simulator,
+and check a CPTP depolarizing noise channel:
 
 ```v
 module main
 
+import base.errors
 import base.resources
-import collections.bitset
-import kernels.random
 import quantum
-import quantum.circuitio
-import quantum.compile
-import quantum.estimate
 import quantum.noise
-import quantum.qec
 import quantum.sim
-import quantum.stabilizer
 
-fn main() {
-	run_tour() or { panic(err) }
-}
-
-fn run_tour() ! {
+fn run() ! {
 	limits := quantum.preset_circuit_limits(16, 256)!
 	mut bell := quantum.new_circuit(2, 2, limits)!
 	defer {
@@ -118,29 +67,13 @@ fn run_tour() ! {
 	}
 	q0 := bell.qubit(0)!
 	q1 := bell.qubit(1)!
-	c0 := bell.cbit(0)!
-	c1 := bell.cbit(1)!
 	bell.h(q0)!
 	bell.cx(q0, q1)!
-	bell.measure(q0, c0)!
-	bell.measure(q1, c1)!
+	bell.measure(q0, bell.cbit(0)!)!
+	bell.measure(q1, bell.cbit(1)!)!
 	bell.validate()!
 
-	io_limits := circuitio.IoLimits{
-		max_input_bytes:  4096
-		max_output_bytes: 4096
-		max_lines:        256
-		max_diagnostics:  16
-		circuit_limits:   limits
-	}
-	mut qasm_buf := []u8{len: 512}
-	defer {
-		unsafe { qasm_buf.free() }
-	}
-	qasm_len := circuitio.write_qasm_into(&bell, .openqasm_3, mut qasm_buf, io_limits)!
-	assert qasm_len > 0
-
-	sim_cfg := sim.SimulatorConfig{
+	mut s := sim.new_simulator(sim.SimulatorConfig{
 		mode:     .statevector
 		limits:   sim.SimLimits{
 			max_statevector_qubits: 8
@@ -151,8 +84,7 @@ fn run_tour() ! {
 		}
 		fallback: .fail_closed
 		rng_algo: .xoshiro256ss_v1
-	}
-	mut s := sim.new_simulator(sim_cfg)!
+	})!
 	defer {
 		s.destroy()
 	}
@@ -162,84 +94,74 @@ fn run_tour() ! {
 	}
 	assert summary.count_of(0) + summary.count_of(3) == 256
 
-	stab_limits := stabilizer.TableauLimits{
-		max_qubits: 64
-		max_shots:  1024
-	}
-	empty_detectors := []stabilizer.Detector{}
-	mut batch := stabilizer.sample_circuit(&bell, empty_detectors, 128, 42, random.Algorithm.xoshiro256ss_v1,
-		stab_limits)!
-	defer {
-		batch.destroy()
-	}
-	assert batch.shots() == 128
-
 	ch := noise.depolarizing(0.01)!
 	assert ch.verify_cptp(1e-12)! < 1e-12
+}
 
-	mut spec := qec.new_repetition_code(3)!
-	defer {
-		spec.destroy()
+fn main() {
+	run() or {
+		errors.destroy_error(err)
+		eprintln('quantum quick start failed')
+		exit(1)
 	}
-	mut err_bits := bitset.new_bit_set(3)!
-	defer {
-		err_bits.destroy()
-	}
-	err_bits.set(1)!
-	mut syn := spec.compute_syndrome(&err_bits, .bit_flip_x)!
-	defer {
-		syn.destroy()
-	}
-	assert syn.weight() == 2
-
-	_ = compile.PassKind.cancel_inverses
-	_ = estimate.is_hardware_forecast()
 }
 ```
 
-Run the full multi-module test suite and example from the repository checkout:
-
-```sh
-V_C_ERROR_BUG_REPORT_DISABLED=1 make test
-```
+See [`examples/basic/main.v`](examples/basic/main.v) for OpenQASM 3 export,
+Clifford stabilizer sampling, and QEC syndrome decoding (verified leak-free
+under `-gc none` with `make lsan`).
 
 ## Modules
 
-| Module | V6 Surface | Error Range | Specification |
-| --- | --- | --- | --- |
-| `quantum` | `quantum` | `210000..210099` | [docs/modules/quantum.md](docs/modules/quantum.md) |
-| `quantum.circuitio` | `quantum.io` | `210100..210199` | [docs/modules/circuitio.md](docs/modules/circuitio.md) |
-| `quantum.sim` | `quantum.sim` | `210200..210299` | [docs/modules/sim.md](docs/modules/sim.md) |
-| `quantum.stabilizer` | `quantum.stabilizer` | `210300..210399` | [docs/modules/stabilizer.md](docs/modules/stabilizer.md) |
-| `quantum.compile` | `quantum.compile` | `210400..210499` | [docs/modules/compile.md](docs/modules/compile.md) |
-| `quantum.estimate` | `quantum.estimate` | `210500..210599` | [docs/modules/estimate.md](docs/modules/estimate.md) |
-| `quantum.noise` | `quantum.noise` | `210600..210699` | [docs/modules/noise.md](docs/modules/noise.md) |
-| `quantum.qec` | `quantum.qec` | `210700..210799` | [docs/modules/qec.md](docs/modules/qec.md) |
-| `quantum.provider` | `quantum.provider` | `210800..210899` | [docs/modules/provider.md](docs/modules/provider.md) |
+`quantum.circuitio` avoids colliding with `vlib/io`.
+
+| Module | Import | Summary |
+| :--- | :--- | :--- |
+| [Quantum](docs/modules/quantum.md) | `import quantum` | Bounded circuit IR, circuit-bound `QubitId`/`ClassicalBitId` handles, gates, validation |
+| [CircuitIO](docs/modules/circuitio.md) | `import quantum.circuitio` | OpenQASM 3 and QIR profile serialization/parsing into caller buffers |
+| [Sim](docs/modules/sim.md) | `import quantum.sim` | Bounded classical statevector and density-matrix simulator with explicit RAM budgets |
+| [Stabilizer](docs/modules/stabilizer.md) | `import quantum.stabilizer` | Bit-packed Aaronson–Gottesman Clifford tableau simulator (rejects non-Clifford gates) |
+| [Compile](docs/modules/compile.md) | `import quantum.compile` | Topology-aware routing, basis gate translation, and cancellation passes |
+| [Estimate](docs/modules/estimate.md) | `import quantum.estimate` | Conditional fault-tolerant resource interval estimates under explicit assumptions |
+| [Noise](docs/modules/noise.md) | `import quantum.noise` | CPTP noise channels ($\sum_k K_k^\dagger K_k = I$), coherence bounds ($T_2 \le 2T_1$), CIs |
+| [QEC](docs/modules/qec.md) | `import quantum.qec` | Repetition and CSS Steane decoders plus reviewed `DecoderProviderRef` adapters |
+| [Provider](docs/modules/provider.md) | `import quantum.provider` | Secret-isolated, quota-checked remote backend submission adapters |
+
+## Scope & Limits
+
+- **Classical library, no physical QPU driver:** `quantum.sim` is classical simulation (`is_classical_simulation() == true`), and `quantum.provider` delegates wire transport to caller-provided `BackendProviderRef` implementations.
+- **Conditional estimates, not hardware forecasts:** `quantum.estimate` computes intervals from caller-supplied physical assumptions (`is_hardware_forecast() == false`).
+- **Not safety-certified:** `quantum.qec` requires explicit review attestation for external decoders and sets `is_safety_certified() == false`.
 
 ## Documentation
 
-- [Architecture & Import DAG](docs/architecture.md) · [API Design Standard](docs/api-design.md)
-- [Ownership, Lifetime (`-gc none`) & Error Atomicity](docs/ownership-lifetime.md) · [Mathematical Laws & Oracles](docs/laws.md)
-- [DRIFT Contract Boundary](docs/contract.md) · [Verification Strategy](docs/testing.md) · [Evidence & Reproducibility](docs/evidence.md)
-- [DRIFT Governance](docs/governance.md) · [Release Checklist](docs/release.md) · [Changelog](CHANGELOG.md)
+- [Architecture & Import DAG](docs/architecture.md) · [API Design](docs/api-design.md)
+- [Ownership & Lifetime (`-gc none`)](docs/ownership-lifetime.md) · [Mathematical Laws](docs/laws.md)
+- [Behaviour Contracts (DRIFT)](docs/contract.md) · [Testing](docs/testing.md) · [Governance](docs/governance.md) · [Evidence](docs/evidence.md) · [Release Checklist](docs/release.md) · [Changelog](CHANGELOG.md)
 
 ## Verification & Development
 
-Native CI invokes the shared `radoxv/.github` workflow pinned in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml). Run the full local gate
-(9 contracts / 99 cases in `.drift/contracts/`):
+Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
+[`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (9 contracts / 99
+cases, all owner-approved).
 
 ```sh
-make check
+V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate
+make package                                  # reproducible source archive and SHA256SUMS in .build/dist
 ```
 
-Individual targets include `make check-imports`, `make check-docs`,
-`make ext-probe`, `make fmt`, `make vet`, `make test`, `make lsan`,
-`make lint`, `make bridge-provenance`, `make drift-check`, `make drift-gate`,
-and reproducible source packaging via `make package`. Preview repository
-hardening rulesets with
-`tools/harden-github-repo.sh --repo radoxv/quantum --dry-run`.
+<details>
+<summary>Individual verification targets</summary>
+
+`make check-imports`, `make check-docs`, `make ext-probe`, `make fmt`, `make vet`, `make test`, `make lsan`, `make lint`, `make bridge-provenance`, `make drift-check`, and `make drift-gate`.
+
+</details>
+
+Shared CI in [`radoxv/.github`](https://github.com/radoxv/.github) runs docs
+checks, native Linux/Windows tests, Linux ASan/LSan/UBSan checks, `vlint`, and
+DRIFT schema validation. The mutation-backed DRIFT gate runs locally and on
+protected releases.
 
 ## Community & Support
 
@@ -249,4 +171,4 @@ hardening rulesets with
 
 ## License
 
-MIT License ([`LICENSE`](LICENSE)).
+MIT — see [`LICENSE`](LICENSE).
