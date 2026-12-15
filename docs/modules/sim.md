@@ -69,4 +69,9 @@ fallback policy to `quantum.provider`.
 - `StateVector.norm_sq` uses `kernels.numeric.sum_compensated`; `tensor_l2_norm`
   reshapes the contiguous `[2^n, 2]` `tensor.Tensor[f64]` to a 1D `[2*2^n]` view
   and delegates to `linalg.vector_norm`.
+- **Specialized `StateVector` unitary kernels:** diagonal (`id`, `z`, `s`, `sdg`,
+  `t`, `tdg`, `rz`, `phase`, `cz`) and permutation (`x`, `y`, `cx`, `cy`, `swap`,
+  `ccx`) gates execute via branchless strided loops directly over active basis
+  amplitudes without dense zero-element matrix multiplications, preserving exact
+  little-endian qubit bit ordering and fail-closed error atomicity.
 - Single owner; call `destroy()` idempotently under `-gc none`.
