@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 0.1.1
+
+- Specialize `quantum.sim` `StateVector` unitary kernels for 1-qubit diagonal and permutation gates (`id`, `z`, `s`, `sdg`, `t`, `tdg`, `rz`, `phase`, `x`, `y`) and branchless strided 2-/3-qubit kernels (`cx`, `cy`, `cz`, `swap`, `ccx`), avoiding dense zero-element multiplications while preserving exact little-endian qubit ordering, norm conservation, and fail-closed error atomicity.
+- Add independent dense `2x2` / `4x4` / `8x8` differential oracle tests across `n = 1..10` qubits (including both 2-qubit orientations, all 6 Toffoli `(c1, c2, t)` permutations, `.rz` vs `.phase` global-phase checks, signed-zero input checks, and 0-ULP verification on non-zero components) plus fail-closed `StateVector` atomicity tests.
+- Sync CI ecosystem dependency pins in `.github/workflows/ci.yml` and enable `attach_drift_evidence: true` in `.github/workflows/release.yml`.
+
 ## 0.1.0
 
 - Implement root `quantum` gate-based circuit IR with atomic nonzero circuit-scoped `QubitId` / `ClassicalBitId` handles, QASM-validated register layouts, `Complex` arithmetic, analytic single-qubit unitary matrices, and explicit `CircuitLimits`.

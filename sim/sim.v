@@ -376,9 +376,10 @@ pub fn (sv &StateVector) fidelity(other &StateVector) !f64 {
 }
 
 fn (mut sv StateVector) apply_1q_matrix(q0 int, u00 quantum.Complex, u01 quantum.Complex, u10 quantum.Complex, u11 quantum.Complex) {
+	dim := sv.state_dim
 	step := 1 << u64(q0)
 	period := step << 1
-	for base := 0; base < sv.state_dim; base += period {
+	for base := 0; base < dim; base += period {
 		for off := 0; off < step; off++ {
 			i0 := base + off
 			i1 := i0 + step
@@ -390,89 +391,566 @@ fn (mut sv StateVector) apply_1q_matrix(q0 int, u00 quantum.Complex, u01 quantum
 	}
 }
 
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_z(q0 int) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i := 1; i < dim; i += 2 {
+			a := sv.amps[i]
+			sv.amps[i] = quantum.Complex{
+				re: -a.re
+				im: -a.im
+			}
+		}
+		return
+	}
+	period := step << 1
+	for base := step; base < dim; base += period {
+		end := base + step
+		for i := base; i < end; i++ {
+			a := sv.amps[i]
+			sv.amps[i] = quantum.Complex{
+				re: -a.re
+				im: -a.im
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_s(q0 int) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i := 1; i < dim; i += 2 {
+			a := sv.amps[i]
+			sv.amps[i] = quantum.Complex{
+				re: -a.im
+				im: a.re
+			}
+		}
+		return
+	}
+	period := step << 1
+	for base := step; base < dim; base += period {
+		end := base + step
+		for i := base; i < end; i++ {
+			a := sv.amps[i]
+			sv.amps[i] = quantum.Complex{
+				re: -a.im
+				im: a.re
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_sdg(q0 int) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i := 1; i < dim; i += 2 {
+			a := sv.amps[i]
+			sv.amps[i] = quantum.Complex{
+				re: a.im
+				im: -a.re
+			}
+		}
+		return
+	}
+	period := step << 1
+	for base := step; base < dim; base += period {
+		end := base + step
+		for i := base; i < end; i++ {
+			a := sv.amps[i]
+			sv.amps[i] = quantum.Complex{
+				re: a.im
+				im: -a.re
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_phase(q0 int, lam f64) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	phase := quantum.Complex{
+		re: math.cos(lam)
+		im: math.sin(lam)
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i := 1; i < dim; i += 2 {
+			sv.amps[i] = phase.mul(sv.amps[i])
+		}
+		return
+	}
+	period := step << 1
+	for base := step; base < dim; base += period {
+		end := base + step
+		for i := base; i < end; i++ {
+			sv.amps[i] = phase.mul(sv.amps[i])
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_rz(q0 int, theta f64) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	half := theta * 0.5
+	c := math.cos(half)
+	s := math.sin(half)
+	p0 := quantum.Complex{
+		re: c
+		im: -s
+	}
+	p1 := quantum.Complex{
+		re: c
+		im: s
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i := 0; i < dim; i += 2 {
+			sv.amps[i] = p0.mul(sv.amps[i])
+			sv.amps[i + 1] = p1.mul(sv.amps[i + 1])
+		}
+		return
+	}
+	period := step << 1
+	for base := 0; base < dim; base += period {
+		mid := base + step
+		for i := base; i < mid; i++ {
+			sv.amps[i] = p0.mul(sv.amps[i])
+		}
+		end := mid + step
+		for i := mid; i < end; i++ {
+			sv.amps[i] = p1.mul(sv.amps[i])
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_x(q0 int) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i0 := 0; i0 < dim; i0 += 2 {
+			tmp := sv.amps[i0]
+			sv.amps[i0] = sv.amps[i0 + 1]
+			sv.amps[i0 + 1] = tmp
+		}
+		return
+	}
+	period := step << 1
+	for base := 0; base < dim; base += period {
+		end := base + step
+		for i0 := base; i0 < end; i0++ {
+			i1 := i0 + step
+			tmp := sv.amps[i0]
+			sv.amps[i0] = sv.amps[i1]
+			sv.amps[i1] = tmp
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_1q_y(q0 int) ! {
+	if sv.n_qubits < 1 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid statevector qubit index')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	step := 1 << u64(q0)
+	if step == 1 {
+		for i0 := 0; i0 < dim; i0 += 2 {
+			a0 := sv.amps[i0]
+			a1 := sv.amps[i0 + 1]
+			sv.amps[i0] = quantum.Complex{
+				re: a1.im
+				im: -a1.re
+			}
+			sv.amps[i0 + 1] = quantum.Complex{
+				re: -a0.im
+				im: a0.re
+			}
+		}
+		return
+	}
+	period := step << 1
+	for base := 0; base < dim; base += period {
+		end := base + step
+		for i0 := base; i0 < end; i0++ {
+			i1 := i0 + step
+			a0 := sv.amps[i0]
+			a1 := sv.amps[i1]
+			sv.amps[i0] = quantum.Complex{
+				re: a1.im
+				im: -a1.re
+			}
+			sv.amps[i1] = quantum.Complex{
+				re: -a0.im
+				im: a0.re
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_2q_cx(q0 int, q1 int) ! {
+	if sv.n_qubits < 2 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits || q1 < 0
+		|| q1 >= sv.n_qubits || q0 == q1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid two-qubit gate indices')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	lo := if q0 < q1 { q0 } else { q1 }
+	hi := if q0 < q1 { q1 } else { q0 }
+	lo_step := 1 << u64(lo)
+	lo_period := lo_step << 1
+	hi_step := 1 << u64(hi)
+	hi_period := hi_step << 1
+	t_step := 1 << u64(q1)
+	hi_init := if q0 > q1 { hi_step } else { 0 }
+	lo_init := if q0 < q1 { lo_step } else { 0 }
+	if lo_step == 1 {
+		for b_hi := hi_init; b_hi < dim; b_hi += hi_period {
+			b_hi_end := b_hi + hi_step
+			for i0 := b_hi + lo_init; i0 < b_hi_end; i0 += 2 {
+				i1 := i0 + t_step
+				tmp := sv.amps[i0]
+				sv.amps[i0] = sv.amps[i1]
+				sv.amps[i1] = tmp
+			}
+		}
+		return
+	}
+	for b_hi := hi_init; b_hi < dim; b_hi += hi_period {
+		b_hi_end := b_hi + hi_step
+		for b_mid := b_hi + lo_init; b_mid < b_hi_end; b_mid += lo_period {
+			end := b_mid + lo_step
+			for i0 := b_mid; i0 < end; i0++ {
+				i1 := i0 + t_step
+				tmp := sv.amps[i0]
+				sv.amps[i0] = sv.amps[i1]
+				sv.amps[i1] = tmp
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_2q_cy(q0 int, q1 int) ! {
+	if sv.n_qubits < 2 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits || q1 < 0
+		|| q1 >= sv.n_qubits || q0 == q1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid two-qubit gate indices')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	lo := if q0 < q1 { q0 } else { q1 }
+	hi := if q0 < q1 { q1 } else { q0 }
+	lo_step := 1 << u64(lo)
+	lo_period := lo_step << 1
+	hi_step := 1 << u64(hi)
+	hi_period := hi_step << 1
+	t_step := 1 << u64(q1)
+	hi_init := if q0 > q1 { hi_step } else { 0 }
+	lo_init := if q0 < q1 { lo_step } else { 0 }
+	if lo_step == 1 {
+		for b_hi := hi_init; b_hi < dim; b_hi += hi_period {
+			b_hi_end := b_hi + hi_step
+			for i0 := b_hi + lo_init; i0 < b_hi_end; i0 += 2 {
+				i1 := i0 + t_step
+				a0 := sv.amps[i0]
+				a1 := sv.amps[i1]
+				sv.amps[i0] = quantum.Complex{
+					re: a1.im
+					im: -a1.re
+				}
+				sv.amps[i1] = quantum.Complex{
+					re: -a0.im
+					im: a0.re
+				}
+			}
+		}
+		return
+	}
+	for b_hi := hi_init; b_hi < dim; b_hi += hi_period {
+		b_hi_end := b_hi + hi_step
+		for b_mid := b_hi + lo_init; b_mid < b_hi_end; b_mid += lo_period {
+			end := b_mid + lo_step
+			for i0 := b_mid; i0 < end; i0++ {
+				i1 := i0 + t_step
+				a0 := sv.amps[i0]
+				a1 := sv.amps[i1]
+				sv.amps[i0] = quantum.Complex{
+					re: a1.im
+					im: -a1.re
+				}
+				sv.amps[i1] = quantum.Complex{
+					re: -a0.im
+					im: a0.re
+				}
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_2q_cz(q0 int, q1 int) ! {
+	if sv.n_qubits < 2 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits || q1 < 0
+		|| q1 >= sv.n_qubits || q0 == q1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid two-qubit gate indices')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	lo := if q0 < q1 { q0 } else { q1 }
+	hi := if q0 < q1 { q1 } else { q0 }
+	lo_step := 1 << u64(lo)
+	lo_period := lo_step << 1
+	hi_step := 1 << u64(hi)
+	hi_period := hi_step << 1
+	if lo_step == 1 {
+		for b_hi := hi_step; b_hi < dim; b_hi += hi_period {
+			b_hi_end := b_hi + hi_step
+			for i := b_hi + 1; i < b_hi_end; i += 2 {
+				a := sv.amps[i]
+				sv.amps[i] = quantum.Complex{
+					re: -a.re
+					im: -a.im
+				}
+			}
+		}
+		return
+	}
+	for b_hi := hi_step; b_hi < dim; b_hi += hi_period {
+		b_hi_end := b_hi + hi_step
+		for b_mid := b_hi + lo_step; b_mid < b_hi_end; b_mid += lo_period {
+			end := b_mid + lo_step
+			for i := b_mid; i < end; i++ {
+				a := sv.amps[i]
+				sv.amps[i] = quantum.Complex{
+					re: -a.re
+					im: -a.im
+				}
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_2q_swap(q0 int, q1 int) ! {
+	if sv.n_qubits < 2 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits || q1 < 0
+		|| q1 >= sv.n_qubits || q0 == q1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid two-qubit gate indices')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	lo := if q0 < q1 { q0 } else { q1 }
+	hi := if q0 < q1 { q1 } else { q0 }
+	lo_step := 1 << u64(lo)
+	lo_period := lo_step << 1
+	hi_step := 1 << u64(hi)
+	hi_period := hi_step << 1
+	delta := hi_step - lo_step
+	if lo_step == 1 {
+		for b_hi := 0; b_hi < dim; b_hi += hi_period {
+			b_hi_end := b_hi + hi_step
+			for i0 := b_hi + 1; i0 < b_hi_end; i0 += 2 {
+				i1 := i0 + delta
+				tmp := sv.amps[i0]
+				sv.amps[i0] = sv.amps[i1]
+				sv.amps[i1] = tmp
+			}
+		}
+		return
+	}
+	for b_hi := 0; b_hi < dim; b_hi += hi_period {
+		b_hi_end := b_hi + hi_step
+		for b_mid := b_hi + lo_step; b_mid < b_hi_end; b_mid += lo_period {
+			end := b_mid + lo_step
+			for i0 := b_mid; i0 < end; i0++ {
+				i1 := i0 + delta
+				tmp := sv.amps[i0]
+				sv.amps[i0] = sv.amps[i1]
+				sv.amps[i1] = tmp
+			}
+		}
+	}
+}
+
+@[direct_array_access]
+fn (mut sv StateVector) apply_3q_ccx(q0 int, q1 int, q2 int) ! {
+	if sv.n_qubits < 3 || sv.n_qubits > 28 || q0 < 0 || q0 >= sv.n_qubits || q1 < 0
+		|| q1 >= sv.n_qubits || q2 < 0 || q2 >= sv.n_qubits || q0 == q1 || q0 == q2
+		|| q1 == q2 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid three-qubit gate indices')
+	}
+	dim := sv.state_dim
+	if dim != (1 << u64(sv.n_qubits)) || dim > sv.amps.len {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'inconsistent statevector dimensions')
+	}
+	mut b0 := q0
+	mut b1 := q1
+	mut b2 := q2
+	if b0 > b1 {
+		b0, b1 = b1, b0
+	}
+	if b1 > b2 {
+		b1, b2 = b2, b1
+	}
+	if b0 > b1 {
+		b0, b1 = b1, b0
+	}
+	s0 := 1 << u64(b0)
+	p0 := s0 << 1
+	s1 := 1 << u64(b1)
+	p1 := s1 << 1
+	s2 := 1 << u64(b2)
+	p2 := s2 << 1
+	t_step := 1 << u64(q2)
+	init2 := if b2 == q2 { 0 } else { s2 }
+	init1 := if b1 == q2 { 0 } else { s1 }
+	init0 := if b0 == q2 { 0 } else { s0 }
+	if s0 == 1 {
+		for k2 := init2; k2 < dim; k2 += p2 {
+			k2_end := k2 + s2
+			for k1 := k2 + init1; k1 < k2_end; k1 += p1 {
+				k1_end := k1 + s1
+				for i0 := k1 + init0; i0 < k1_end; i0 += 2 {
+					i1 := i0 + t_step
+					tmp := sv.amps[i0]
+					sv.amps[i0] = sv.amps[i1]
+					sv.amps[i1] = tmp
+				}
+			}
+		}
+		return
+	}
+	for k2 := init2; k2 < dim; k2 += p2 {
+		k2_end := k2 + s2
+		for k1 := k2 + init1; k1 < k2_end; k1 += p1 {
+			k1_end := k1 + s1
+			for k0 := k1 + init0; k0 < k1_end; k0 += p0 {
+				end := k0 + s0
+				for i0 := k0; i0 < end; i0++ {
+					i1 := i0 + t_step
+					tmp := sv.amps[i0]
+					sv.amps[i0] = sv.amps[i1]
+					sv.amps[i1] = tmp
+				}
+			}
+		}
+	}
+}
+
 fn (mut sv StateVector) apply_unitary_unchecked(op quantum.Operation) ! {
-	match op.kind.arity() {
-		1 {
+	match op.kind {
+		.id {
+			return
+		}
+		.x {
+			sv.apply_1q_x(op.q0)!
+		}
+		.y {
+			sv.apply_1q_y(op.q0)!
+		}
+		.z {
+			sv.apply_1q_z(op.q0)!
+		}
+		.s {
+			sv.apply_1q_s(op.q0)!
+		}
+		.sdg {
+			sv.apply_1q_sdg(op.q0)!
+		}
+		.t {
+			sv.apply_1q_phase(op.q0, math.pi / 4.0)!
+		}
+		.tdg {
+			sv.apply_1q_phase(op.q0, -math.pi / 4.0)!
+		}
+		.rz {
+			if !math.is_finite(op.theta) {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'non-finite rotation angle')
+			}
+			sv.apply_1q_rz(op.q0, op.theta)!
+		}
+		.phase {
+			if !math.is_finite(op.lam) {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'non-finite phase angle')
+			}
+			sv.apply_1q_phase(op.q0, op.lam)!
+		}
+		.h, .sx, .rx, .ry, .u3 {
 			u00, u01, u10, u11 := quantum.single_qubit_matrix(op) or {
 				return map_quantum_error(err)
 			}
 			sv.apply_1q_matrix(op.q0, u00, u01, u10, u11)
 		}
-		2 {
-			match op.kind {
-				.cx {
-					cmask := 1 << u64(op.q0)
-					tmask := 1 << u64(op.q1)
-					for idx in 0 .. sv.state_dim {
-						if (idx & cmask) != 0 && (idx & tmask) == 0 {
-							partner := idx | tmask
-							tmp := sv.amps[idx]
-							sv.amps[idx] = sv.amps[partner]
-							sv.amps[partner] = tmp
-						}
-					}
-				}
-				.cz {
-					mask := (1 << u64(op.q0)) | (1 << u64(op.q1))
-					for idx in 0 .. sv.state_dim {
-						if (idx & mask) == mask {
-							sv.amps[idx] = sv.amps[idx].scale(-1.0)
-						}
-					}
-				}
-				.cy {
-					cmask := 1 << u64(op.q0)
-					tmask := 1 << u64(op.q1)
-					for idx in 0 .. sv.state_dim {
-						if (idx & cmask) != 0 && (idx & tmask) == 0 {
-							i1 := idx | tmask
-							a0 := sv.amps[idx]
-							a1 := sv.amps[i1]
-							sv.amps[idx] = quantum.Complex{
-								re: a1.im
-								im: -a1.re
-							}
-							sv.amps[i1] = quantum.Complex{
-								re: -a0.im
-								im: a0.re
-							}
-						}
-					}
-				}
-				.swap {
-					amask := 1 << u64(op.q0)
-					bmask := 1 << u64(op.q1)
-					for idx in 0 .. sv.state_dim {
-						if (idx & amask) != 0 && (idx & bmask) == 0 {
-							partner := (idx ^ amask) | bmask
-							tmp := sv.amps[idx]
-							sv.amps[idx] = sv.amps[partner]
-							sv.amps[partner] = tmp
-						}
-					}
-				}
-				else {
-					return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported two-qubit gate')
-				}
-			}
+		.cx {
+			sv.apply_2q_cx(op.q0, op.q1)!
 		}
-		3 {
-			if op.kind != .ccx {
-				return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported three-qubit gate')
-			}
-			cmask := (1 << u64(op.q0)) | (1 << u64(op.q1))
-			tmask := 1 << u64(op.q2)
-			for idx in 0 .. sv.state_dim {
-				if (idx & cmask) == cmask && (idx & tmask) == 0 {
-					partner := idx | tmask
-					tmp := sv.amps[idx]
-					sv.amps[idx] = sv.amps[partner]
-					sv.amps[partner] = tmp
-				}
-			}
+		.cy {
+			sv.apply_2q_cy(op.q0, op.q1)!
+		}
+		.cz {
+			sv.apply_2q_cz(op.q0, op.q1)!
+		}
+		.swap {
+			sv.apply_2q_swap(op.q0, op.q1)!
+		}
+		.ccx {
+			sv.apply_3q_ccx(op.q0, op.q1, op.q2)!
 		}
 		else {
-			return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported gate arity')
+			return errors.new_literal(err_invalid_config, .invalid_input, 'unsupported unitary gate')
 		}
 	}
 }

@@ -498,3 +498,303 @@ fn test_budget_overflow_and_provider_fallback_agreement() {
 		expect_err_code(err, err_fallback_required)
 	}
 }
+
+fn assert_statevector_bits_unchanged(sv &StateVector, snap []quantum.Complex) {
+	assert sv.dim() == snap.len
+	for i in 0 .. snap.len {
+		a := sv.amplitude(i) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.f64_bits(a.re) == math.f64_bits(snap[i].re)
+		assert math.f64_bits(a.im) == math.f64_bits(snap[i].im)
+	}
+}
+
+fn test_statevector_specialized_gates_fail_closed_and_atomic() {
+	lim := default_test_limits()
+	mut sv := new_state_vector(3, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		sv.destroy()
+	}
+	// Prepare non-trivial 3-qubit complex state before testing rejections.
+	setup_ops := [
+		quantum.Operation{
+			kind: .h
+			q0:   0
+		},
+		quantum.Operation{
+			kind:  .ry
+			q0:    1
+			theta: 0.7
+		},
+		quantum.Operation{
+			kind: .s
+			q0:   0
+		},
+		quantum.Operation{
+			kind: .cx
+			q0:   0
+			q1:   2
+		},
+		quantum.Operation{
+			kind: .phase
+			q0:   2
+			lam:  0.42
+		},
+	]!
+	for op in setup_ops {
+		sv.apply_gate(op) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+	}
+	mut snap := []quantum.Complex{len: sv.dim()}
+	snap.flags.set(.noslices)
+	defer {
+		unsafe {
+			snap.free()
+		}
+	}
+	for i in 0 .. sv.dim() {
+		snap[i] = sv.amplitude(i) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+	}
+
+	// Duplicate qubits in 2q and 3q specialized kernels must fail closed atomically.
+	dup_ops := [
+		quantum.Operation{
+			kind: .cx
+			q0:   0
+			q1:   0
+		},
+		quantum.Operation{
+			kind: .cy
+			q0:   1
+			q1:   1
+		},
+		quantum.Operation{
+			kind: .cz
+			q0:   2
+			q1:   2
+		},
+		quantum.Operation{
+			kind: .swap
+			q0:   1
+			q1:   1
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   0
+			q1:   0
+			q2:   1
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   0
+			q1:   1
+			q2:   0
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   1
+			q1:   0
+			q2:   0
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   2
+			q1:   2
+			q2:   2
+		},
+	]!
+	for op in dup_ops {
+		if _ := sv.apply_gate(op) {
+			assert false
+		} else {
+			expect_err_code(err, err_invalid_config)
+		}
+		assert_statevector_bits_unchanged(&sv, snap)
+	}
+
+	// Out-of-range qubits must fail closed with err_out_of_bounds atomically.
+	oob_ops := [
+		quantum.Operation{
+			kind: .z
+			q0:   -1
+		},
+		quantum.Operation{
+			kind: .z
+			q0:   3
+		},
+		quantum.Operation{
+			kind: .x
+			q0:   3
+		},
+		quantum.Operation{
+			kind:  .rz
+			q0:    3
+			theta: 0.5
+		},
+		quantum.Operation{
+			kind: .phase
+			q0:   -1
+			lam:  0.5
+		},
+		quantum.Operation{
+			kind: .cx
+			q0:   -1
+			q1:   1
+		},
+		quantum.Operation{
+			kind: .cx
+			q0:   0
+			q1:   3
+		},
+		quantum.Operation{
+			kind: .cz
+			q0:   3
+			q1:   0
+		},
+		quantum.Operation{
+			kind: .swap
+			q0:   0
+			q1:   -1
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   0
+			q1:   1
+			q2:   3
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   -1
+			q1:   1
+			q2:   2
+		},
+	]!
+	for op in oob_ops {
+		if _ := sv.apply_gate(op) {
+			assert false
+		} else {
+			expect_err_code(err, err_out_of_bounds)
+		}
+		assert_statevector_bits_unchanged(&sv, snap)
+	}
+
+	// Non-finite parameters (NaN, +Inf, -Inf across theta/phi/lam) and non-unitary/.unset ops must fail closed atomically.
+	bad_param_ops := [
+		quantum.Operation{
+			kind:  .rz
+			q0:    0
+			theta: math.nan()
+		},
+		quantum.Operation{
+			kind:  .rz
+			q0:    0
+			theta: math.inf(1)
+		},
+		quantum.Operation{
+			kind:  .rz
+			q0:    0
+			theta: math.inf(-1)
+		},
+		quantum.Operation{
+			kind: .phase
+			q0:   1
+			lam:  math.nan()
+		},
+		quantum.Operation{
+			kind: .phase
+			q0:   1
+			lam:  math.inf(1)
+		},
+		quantum.Operation{
+			kind: .phase
+			q0:   1
+			lam:  math.inf(-1)
+		},
+		quantum.Operation{
+			kind: .phase
+			q0:   1
+			phi:  math.nan()
+		},
+		quantum.Operation{
+			kind:  .z
+			q0:    0
+			theta: math.nan()
+		},
+		quantum.Operation{
+			kind: .x
+			q0:   0
+			phi:  math.inf(-1)
+		},
+		quantum.Operation{
+			kind: .cx
+			q0:   0
+			q1:   1
+			lam:  math.inf(1)
+		},
+		quantum.Operation{
+			kind:  .ccx
+			q0:    0
+			q1:    1
+			q2:    2
+			theta: math.nan()
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   0
+			q1:   1
+			q2:   2
+			phi:  math.inf(1)
+		},
+		quantum.Operation{
+			kind: .ccx
+			q0:   0
+			q1:   1
+			q2:   2
+			lam:  math.inf(-1)
+		},
+		quantum.Operation{},
+		quantum.Operation{
+			kind: .reset
+			q0:   0
+		},
+		quantum.Operation{
+			kind: .barrier
+			q0:   0
+		},
+	]!
+	for op in bad_param_ops {
+		if _ := sv.apply_gate(op) {
+			assert false
+		} else {
+			expect_err_code(err, err_invalid_config)
+		}
+		assert_statevector_bits_unchanged(&sv, snap)
+	}
+	// Measurement op rejected by apply_gate (num_cbits == 0 -> err_out_of_bounds) atomically.
+	if _ := sv.apply_gate(quantum.Operation{
+		kind:  .measure
+		q0:    0
+		cbit:  0
+		basis: .z
+	})
+	{
+		assert false
+	} else {
+		expect_err_code(err, err_out_of_bounds)
+	}
+	assert_statevector_bits_unchanged(&sv, snap)
+}
