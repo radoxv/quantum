@@ -9,7 +9,7 @@ DRIFT schema `0.3` is the sole authoritative behaviour contract for
 | --- | --- | --- |
 | `quantum-core.toml` | `quantum` | Circuit-scoped handles, multi-qubit distinctness, unitary check, clone/copy atomicity |
 | `quantum-circuitio.toml` | `quantum.circuitio` | OpenQASM 2/3 round-trip, unsupported control flow vs syntax errors, QIR profile, atomic `*_into` |
-| `quantum-sim.toml` | `quantum.sim` | Bell/GHZ oracles, norm/trace/Hermiticity, RAM budget fail-closed & fallback, `tensor` export |
+| `quantum-sim.toml` | `quantum.sim` | Bell/GHZ oracles, norm/trace/Hermiticity, RAM budget fail-closed & fallback, `tensor` export, opt-in local gate fusion & Walker–Vose alias sampling |
 | `quantum-stabilizer.toml` | `quantum.stabilizer` | Symplectic commutation, Clifford Bell/GHZ sampling, PauliFrame, non-Clifford fail-closed |
 | `quantum-compile.toml` | `quantum.compile` | Inverse cancellation, rotation merge, basis lowering, SWAP routing adjacency & bijection |
 | `quantum-estimate.toml` | `quantum.estimate` | Logical extraction, threshold fail-closed, budget validation, monotonicity & sensitivity intervals |

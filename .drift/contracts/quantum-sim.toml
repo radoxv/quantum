@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "quantum-sim"
-intent = "Verify quantum.sim: Bell, GHZ, and asymmetric endianness oracles, Born sampling balance, compensated and linalg tensor norm parity, density-matrix noisy entries/trace/Hermiticity, exponential RAM budget fail-closed and fallback, invalid shots, and honest classical-simulation predicate."
+intent = "Verify quantum.sim: Bell, GHZ, and asymmetric endianness oracles, Born sampling balance, compensated and linalg tensor norm parity, density-matrix noisy entries/trace/Hermiticity, exponential RAM budget fail-closed and fallback, invalid shots, opt-in local 1Q/2Q gate fusion, opt-in Walker-Vose alias sampling, zero-drift defaults, and honest classical-simulation predicate."
 
 [use]
 profile = "quantum-api@1"
@@ -135,6 +135,86 @@ then.ok = false
 then.error_code = "210203"
 then.category = "limit_exceeded"
 note = "Circuit with > 64 classical bits fails closed before sampling (210203)."
+
+[cases.local-2q-gate-fusion-amplitude-and-norm-parity]
+at = ["unit"]
+writes = []
+when.operation = "sim_fusion_local_2q_parity"
+when.int_input = 6
+when.int_arg = 120
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.bool_output = true
+then.bool_secondary = true
+note = "Opt-in FusionMode.local_2q on 6-qubit 120-gate 1Q+2Q circuit matches unfused StateVector amplitudes within 1e-12 (global phase included, bool_output=true), preserves | ||psi||_2 - 1 | <= 1e-12 (bool_secondary=true), and reduces unitary sweep count (int_output=1)."
+
+[cases.local-fusion-respects-barrier-reset-measure-fences]
+at = ["unit"]
+writes = []
+when.operation = "sim_fusion_fence_respect"
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.bool_output = true
+then.bool_secondary = true
+note = "Local fusion fences strictly at barrier/reset/measure: X;barrier;X keeps 3 blocks (int_output=3, bool_secondary=true) and mid-circuit measure/reset circuit matches unfused bitstring and amplitudes within 1e-12 (bool_output=true)."
+
+[cases.fusion-rejected-in-density-and-noisy-modes]
+at = ["unit"]
+writes = []
+when.operation = "sim_fusion_density_rejected"
+then.ok = false
+then.error_code = "210201"
+then.category = "invalid_input"
+then.bool_output = true
+note = "Gate fusion fails closed (210201) in density_matrix SimulatorConfig and in Simulator.sample_noisy (bool_output=true)."
+
+[cases.unset-fusion-or-sample-method-fails-closed]
+at = ["unit"]
+writes = []
+when.operation = "sim_unset_optin_policies"
+then.ok = false
+then.error_code = "210201"
+then.category = "invalid_input"
+then.bool_output = true
+note = "Explicit FusionMode.unset and SampleMethod.unset both fail SimulatorConfig.validate() closed with 210201 (bool_output=true)."
+
+[cases.alias-vose-deterministic-table-and-tvd-parity]
+at = ["unit"]
+writes = []
+when.operation = "sim_alias_vose_parity"
+when.int_input = 100000
+when.int_arg = 42
+then.ok = true
+then.error_code = ""
+then.int_output = 100000
+then.bool_output = true
+then.bool_secondary = true
+note = "Opt-in SampleMethod.alias_vose_v1: deterministic table mass reconstruction exact within 1e-13 with exact zero mass on zero-prob states (bool_output=true); 100k-shot sampling replays deterministically, records zero counts on zero-prob states, and matches exact Born distribution with TVD <= 0.01 (bool_secondary=true)."
+
+[cases.alias-vose-rejected-on-midcircuit-measurement]
+at = ["unit"]
+writes = []
+when.operation = "sim_alias_vose_midcircuit_rejected"
+then.ok = false
+then.error_code = "210201"
+then.category = "invalid_input"
+then.bool_output = true
+note = "SampleMethod.alias_vose_v1 fails closed with 210201 on mid-circuit Z measurement, reset, X-basis, and Y-basis circuits for both sample and sample_noisy (bool_output=true)."
+
+[cases.default-config-preserves-unfused-cdf-bit-exact]
+at = ["unit"]
+writes = []
+when.operation = "sim_default_zero_drift"
+when.int_input = 1024
+when.int_arg = 77
+then.ok = true
+then.error_code = ""
+then.int_output = 1024
+then.bool_output = true
+then.bool_secondary = true
+note = "Default omitted SimulatorConfig fields match frozen v0.1.1 pre-measurement IEEE-754 amplitude bits (bool_output=true) and frozen v0.1.1 PCG32 seed=77 golden shot counts {0:729, 1:26, 6:173, 7:96} (bool_secondary=true, int_output=1024)."
 
 [approval]
 behavior_ref = "dr2b:ad22252311c1"

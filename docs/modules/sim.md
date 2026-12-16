@@ -34,16 +34,41 @@ fallback policy to `quantum.provider`.
 
 - `pub const max_summary_cbits = 64`
 - `pub fn is_classical_simulation() bool` (always `true`)
-- Enums (`.unset` first): `SimMode` (`.statevector`, `.density_matrix`), `FallbackPolicy` (`.fail_closed`, `.recommend_provider`).
+- Enums (`.unset` first): `SimMode` (`.statevector`, `.density_matrix`), `FallbackPolicy` (`.fail_closed`, `.recommend_provider`), `FusionMode` (`.disabled`, `.local_1q`, `.local_2q`), `SampleMethod` (`.cdf_binary_v1`, `.alias_vose_v1`).
 - `SimLimits` (`max_statevector_qubits`, `max_density_qubits`, `max_memory_bytes resources.Limit`, `max_shots`, `norm_tolerance`, `validate() !`).
 - `BudgetCheck` (`mode`, `fits_budget`, `required_bytes`, `recommend_provider`).
-- `SimulatorConfig` (`mode`, `limits`, `fallback`, `rng_algo`, `validate() !`).
-- `StateVector` (`new_state_vector`, `is_valid`, `num_qubits`, `dim`, `amplitude`, `probability`, `probabilities_into`, `norm_sq`, `check_normalized`, `expectation_z`, `inner_product`, `fidelity`, `apply_gate`, `apply_circuit`, `to_tensor`, `tensor_l2_norm`, `destroy`).
+- `SimulatorConfig` (`mode`, `limits`, `fallback`, `rng_algo`, `fusion_mode = .disabled`, `sample_method = .cdf_binary_v1`, `validate() !`).
+- `FusedPlan` (`fuse_local_gates`, `is_valid`, `num_qubits`, `num_cbits`, `mode`, `original_op_count`, `block_count`, `unitary_sweep_count`, `destroy`).
+- `AliasTable` (`new_alias_table`, `is_valid`, `len`, `bucket_prob`, `bucket_alias`, `sample_index`, `sample_into`, `destroy`).
+- `StateVector` (`new_state_vector`, `is_valid`, `num_qubits`, `dim`, `amplitude`, `probability`, `probabilities_into`, `norm_sq`, `check_normalized`, `expectation_z`, `inner_product`, `fidelity`, `apply_gate`, `apply_circuit`, `apply_fused_plan`, `apply_circuit_fused`, `to_tensor`, `tensor_l2_norm`, `destroy`).
 - `DensityMatrix` (`new_density_matrix`, `is_valid`, `num_qubits`, `dim`, `entry`, `probability`, `probabilities_into`, `trace`, `purity`, `is_hermitian`, `apply_gate`, `apply_channel`, `apply_circuit_noisy`, `to_tensor`, `destroy`).
 - `OutcomeCount` (`bitstring u64`, `count u64`), `MeasurementSummary` (`is_valid`, `num_cbits`, `shots`, `seed`, `unique_outcomes`, `outcome_at`, `count_of`, `empirical_prob`, `destroy`).
 - `Simulator` (`new_simulator`, `is_valid`, `check_budget`, `sample`, `sample_noisy`, `destroy`).
 
 ## Invariants & Boundaries
+
+- **Zero-drift defaults:** omitting `fusion_mode` and `sample_method` in
+  `SimulatorConfig` selects `.disabled` and `.cdf_binary_v1`, preserving
+  0-ULP unfused amplitudes and bit-exact seeded shot sequences from `0.1.x`.
+  Passing `.unset` explicitly fails `validate()` closed with
+  `err_invalid_config` (`210201`).
+- **Opt-in local 1Q/2Q gate fusion (`FusionMode`):** `fuse_local_gates` combines
+  commuting 1-qubit and (under `.local_2q`) 2-qubit gates acting on the same
+  1 or 2 qubits into 2×2 / 4×4 unitary matrices while fencing strictly across
+  all qubits at `.barrier`, `.reset`, and `.measure` (and across target/control
+  qubits at `.ccx`). Single unfused blocks retain specialized branchless
+  kernels; exact identity blocks compact to 0 sweeps. Gate fusion is strictly
+  forbidden in `density_matrix` mode and in `Simulator.sample_noisy`
+  (`err_invalid_config`) so gates are never fused across noise channels.
+- **Opt-in versioned Walker–Vose alias sampling (`SampleMethod.alias_vose_v1`):**
+  builds an `O(2^n)` SoA alias table (`prob []f64` + `alias []u32`, `12·2^n` B)
+  after releasing the state buffer and draws each shot in `O(1)` time with
+  exact zero mass on zero-probability basis states. `SampleMethod.alias_vose_v1`
+  is strictly limited to terminal Z-only measurement circuits (`terminal_only`)
+  and fails closed with `err_invalid_config` on mid-circuit measurement, reset,
+  or non-Z basis measurements. Changing `sample_method` intentionally selects a
+  different versioned RNG draw sequence; identical seeds replay identically
+  within each versioned method.
 
 - **Budget check vs execution:** `Simulator.check_budget` returns a `BudgetCheck`
   report (`fits_budget`, `required_bytes`, `recommend_provider`) without failing
