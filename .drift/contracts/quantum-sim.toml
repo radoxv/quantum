@@ -217,7 +217,7 @@ then.bool_secondary = true
 note = "Default omitted SimulatorConfig fields match frozen v0.1.1 pre-measurement IEEE-754 amplitude bits (bool_output=true) and frozen v0.1.1 PCG32 seed=77 golden shot counts {0:729, 1:26, 6:173, 7:96} (bool_secondary=true, int_output=1024)."
 
 [approval]
-behavior_ref = "dr2b:ad22252311c1"
+behavior_ref = "dr2b:282dc61d855e"
 assurance_ref = "dr2a:f21fe74cb977"
 by = "Lukasz Radkiewicz"
-at = 2026-12-12T20:14:50Z
+at = 2026-12-16T15:06:39Z
