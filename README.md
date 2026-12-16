@@ -124,7 +124,7 @@ under `-gc none` with `make lsan`).
 | :--- | :--- | :--- |
 | [Quantum](docs/modules/quantum.md) | `import quantum` | Bounded circuit IR, circuit-bound `QubitId`/`ClassicalBitId` handles, gates, validation |
 | [CircuitIO](docs/modules/circuitio.md) | `import quantum.circuitio` | OpenQASM 3 and QIR profile serialization/parsing into caller buffers |
-| [Sim](docs/modules/sim.md) | `import quantum.sim` | Bounded classical statevector and density-matrix simulator with explicit RAM budgets |
+| [Sim](docs/modules/sim.md) | `import quantum.sim` | Bounded classical statevector and density-matrix simulator with explicit RAM budgets, opt-in local gate fusion, and Walker–Vose alias sampling |
 | [Stabilizer](docs/modules/stabilizer.md) | `import quantum.stabilizer` | Bit-packed Aaronson–Gottesman Clifford tableau simulator (rejects non-Clifford gates) |
 | [Compile](docs/modules/compile.md) | `import quantum.compile` | Topology-aware routing, basis gate translation, and cancellation passes |
 | [Estimate](docs/modules/estimate.md) | `import quantum.estimate` | Conditional fault-tolerant resource interval estimates under explicit assumptions |
@@ -148,8 +148,8 @@ under `-gc none` with `make lsan`).
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (9 contracts / 99
-cases, all owner-approved).
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (9 contracts / 106
+cases; `quantum-sim` carries 7 new opt-in fusion/alias cases pending owner review).
 
 ```sh
 V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate

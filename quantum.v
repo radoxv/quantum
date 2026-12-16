@@ -10,7 +10,7 @@ import memory
 import sync.stdatomic
 
 // version is the current library release version matching v.mod.
-pub const version = '0.1.1'
+pub const version = '0.2.0'
 
 // Local stable error codes for root module quantum (210000..210099).
 pub const err_invalid_config = 210001

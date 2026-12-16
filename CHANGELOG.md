@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## 0.2.0
+
+- Add opt-in local 1-qubit and 2-qubit gate fusion (`FusionMode.disabled`, `FusionMode.local_1q`, `FusionMode.local_2q`, `FusedPlan`, `fuse_local_gates`, `StateVector.apply_fused_plan`, `StateVector.apply_circuit_fused`, and `SimulatorConfig.fusion_mode` defaulting to `.disabled`), combining commuting gates on the same 1 or 2 qubits into 2x2 / 4x4 unitaries while preserving exact barriers/resets/measurements fences, exact identity compaction, 0-ULP default unfused parity, and fail-closed rejection in `density_matrix` / `sample_noisy` modes.
+- Add opt-in versioned Walker–Vose `O(1)` alias sampling (`SampleMethod.cdf_binary_v1`, `SampleMethod.alias_vose_v1`, `AliasTable`, `new_alias_table`, `bucket_prob`, `bucket_alias`, `sample_index`, `sample_into`, and `SimulatorConfig.sample_method` defaulting to `.cdf_binary_v1`), preserving bit-exact default seeded binary-search CDF shot sequences while failing closed on non-terminal circuits (`!terminal_only`) and upgrading `MeasurementSummary` outcome sorting to in-place `O(U log U)` zero-allocation heapsort.
+- Add differential amplitude/norm oracles across `n = 4..14` qubits (`50..500` random 1Q+2Q+CCX gates), deterministic Walker–Vose table mass reconstruction and pooled chi-squared / TVD statistical oracles, and 7 new DRIFT cases in `.drift/contracts/quantum-sim.toml` (106 total cases across 9 contracts, 428 contract assertion mutants killed).
+
 ## 0.1.1
 
 - Specialize `quantum.sim` `StateVector` unitary kernels for 1-qubit diagonal and permutation gates (`id`, `z`, `s`, `sdg`, `t`, `tdg`, `rz`, `phase`, `x`, `y`) and branchless strided 2-/3-qubit kernels (`cx`, `cy`, `cz`, `swap`, `ccx`), avoiding dense zero-element multiplications while preserving exact little-endian qubit ordering, norm conservation, and fail-closed error atomicity.

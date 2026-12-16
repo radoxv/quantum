@@ -11,7 +11,7 @@ fn expect_err_code(err IError, expected_code int) {
 
 fn test_metadata_and_complex_ops() {
 	assert !has_physical_qubit_hardware()
-	assert version == '0.1.1'
+	assert version == '0.2.0'
 	assert max_register_name_bytes == 64
 
 	z := complex_zero()

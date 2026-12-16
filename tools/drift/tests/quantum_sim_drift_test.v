@@ -3,6 +3,7 @@ module main
 import base.errors
 import base.resources
 import drift_v
+import kernels.random
 import math
 import quantum
 import quantum.noise
@@ -357,6 +358,509 @@ fn run_sim_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'sim_fusion_local_2q_parity' {
+			nq := int(ctx.when_int(case_id, 'int_input')!)
+			n_ops := int(ctx.when_int(case_id, 'int_arg')!)
+			clim := quantum.preset_circuit_limits(nq, n_ops + 16)!
+			mut c := quantum.new_circuit(nq, nq, clim)!
+			defer {
+				c.destroy()
+			}
+			mut gen := random.seeded(random.seed_from_u64(9051), .xoshiro256ss_v1)!
+			for _ in 0 .. n_ops {
+				pick := int(gen.next_u64_bounded(10)!)
+				if pick < 6 {
+					q := int(gen.next_u64_bounded(u64(nq))!)
+					qh := c.qubit(q)!
+					ang := gen.uniform_f64(-math.pi, math.pi)!
+					match pick {
+						0 { c.h(qh)! }
+						1 { c.rx(qh, ang)! }
+						2 { c.ry(qh, ang)! }
+						3 { c.rz(qh, ang)! }
+						4 { c.phase(qh, ang)! }
+						else { c.t(qh)! }
+					}
+				} else {
+					q0 := int(gen.next_u64_bounded(u64(nq))!)
+					mut q1 := int(gen.next_u64_bounded(u64(nq - 1))!)
+					if q1 >= q0 {
+						q1++
+					}
+					qa := c.qubit(q0)!
+					qb := c.qubit(q1)!
+					match pick {
+						6 { c.cx(qa, qb)! }
+						7 { c.cy(qa, qb)! }
+						8 { c.cz(qa, qb)! }
+						else { c.swap(qa, qb)! }
+					}
+				}
+			}
+			lim := sim_test_limits(8, 4, 1024 * 1024, 4096)
+			mut sv_ref := sim.new_state_vector(nq, lim)!
+			defer {
+				sv_ref.destroy()
+			}
+			mut sv_fus := sim.new_state_vector(nq, lim)!
+			defer {
+				sv_fus.destroy()
+			}
+			mut r1 := random.seeded(random.seed_from_u64(1), .xoshiro256ss_v1)!
+			mut r2 := random.seeded(random.seed_from_u64(1), .xoshiro256ss_v1)!
+			mut cb1 := sv_ref.apply_circuit(&c, mut r1)!
+			defer {
+				unsafe {
+					cb1.free()
+				}
+			}
+			mut plan := sim.fuse_local_gates(&c, .local_2q)!
+			defer {
+				plan.destroy()
+			}
+			mut cb2 := sv_fus.apply_fused_plan(&plan, mut r2)!
+			defer {
+				unsafe {
+					cb2.free()
+				}
+			}
+			mut l2_sq := 0.0
+			mut max_e := 0.0
+			for i in 0 .. sv_ref.dim() {
+				ar := sv_ref.amplitude(i)!
+				af := sv_fus.amplitude(i)!
+				d := af.sub(ar).norm_sq()
+				l2_sq += d
+				e := math.sqrt(d)
+				if e > max_e {
+					max_e = e
+				}
+			}
+			norm2 := math.sqrt(sv_fus.norm_sq()!)
+			reduced := plan.unitary_sweep_count() < plan.original_op_count()
+			int_out = if reduced { i64(1) } else { i64(0) }
+			bool_out = math.sqrt(l2_sq) <= 1e-12 && max_e <= 1e-12
+			bool_sec = math.abs(norm2 - 1.0) <= 1e-12 && reduced
+		}
+		'sim_fusion_fence_respect' {
+			lim := sim_test_limits(6, 4, 1024 * 1024, 4096)
+			clim := quantum.preset_circuit_limits(3, 32)!
+			mut c_bar := quantum.new_circuit(2, 2, clim)!
+			defer {
+				c_bar.destroy()
+			}
+			// Opposite-wire barrier proves fencing is global across all qubits, not only barrier.q0.
+			bq0 := c_bar.qubit(0)!
+			bq1 := c_bar.qubit(1)!
+			c_bar.x(bq0)!
+			c_bar.barrier(bq1)!
+			c_bar.x(bq0)!
+			mut p_bar := sim.fuse_local_gates(&c_bar, .local_2q)!
+			defer {
+				p_bar.destroy()
+			}
+			int_out = i64(p_bar.block_count())
+			bool_sec = p_bar.unitary_sweep_count() == 2
+
+			mut cm := quantum.new_circuit(3, 3, clim)!
+			defer {
+				cm.destroy()
+			}
+			q0 := cm.qubit(0)!
+			q1 := cm.qubit(1)!
+			q2 := cm.qubit(2)!
+			cm.rx(q0, 0.8)!
+			cm.ry(q1, -0.6)!
+			cm.cx(q0, q1)!
+			cm.barrier(q0)!
+			cm.measure_in_basis(q0, cm.cbit(0)!, .x)!
+			cm.reset(q0)!
+			cm.h(q0)!
+			cm.cz(q0, q2)!
+			cm.measure(q1, cm.cbit(1)!)!
+			cm.measure(q2, cm.cbit(2)!)!
+
+			mut sv_u := sim.new_state_vector(3, lim)!
+			defer {
+				sv_u.destroy()
+			}
+			mut sv_f := sim.new_state_vector(3, lim)!
+			defer {
+				sv_f.destroy()
+			}
+			mut ru := random.seeded(random.seed_from_u64(55), .pcg32_v1)!
+			mut rf := random.seeded(random.seed_from_u64(55), .pcg32_v1)!
+			mut bu := sv_u.apply_circuit(&cm, mut ru)!
+			defer {
+				unsafe {
+					bu.free()
+				}
+			}
+			mut bf := sv_f.apply_circuit_fused(&cm, .local_2q, mut rf)!
+			defer {
+				unsafe {
+					bf.free()
+				}
+			}
+			mut bits_match := bu.len == bf.len
+			for k in 0 .. bu.len {
+				if bu[k] != bf[k] {
+					bits_match = false
+				}
+			}
+			mut l2_sq := 0.0
+			for i in 0 .. sv_u.dim() {
+				au := sv_u.amplitude(i)!
+				af := sv_f.amplitude(i)!
+				l2_sq += af.sub(au).norm_sq()
+			}
+			bool_out = bits_match && math.sqrt(l2_sq) <= 1e-12
+		}
+		'sim_fusion_density_rejected' {
+			lim := sim_test_limits(6, 4, 1024 * 1024, 1024)
+			mut dm_rejected := false
+			if _ := (sim.SimulatorConfig{
+				mode:        .density_matrix
+				limits:      lim
+				fallback:    .fail_closed
+				rng_algo:    .pcg32_v1
+				fusion_mode: .local_2q
+			}).validate()
+			{
+				dm_rejected = false
+			} else {
+				dm_rejected = errors.code_of(err) == sim.err_invalid_config
+				errors.destroy_error(err)
+			}
+			clim := quantum.preset_circuit_limits(2, 8)!
+			mut c := quantum.new_circuit(1, 1, clim)!
+			defer {
+				c.destroy()
+			}
+			c.h(c.qubit(0)!)!
+			c.measure(c.qubit(0)!, c.cbit(0)!)!
+			mut nm := noise.new_noise_model(noise.max_cptp_tolerance)!
+			defer {
+				nm.destroy()
+			}
+			mut s := sim.new_simulator(sim.SimulatorConfig{
+				mode:        .statevector
+				limits:      lim
+				fallback:    .fail_closed
+				rng_algo:    .pcg32_v1
+				fusion_mode: .local_2q
+			})!
+			defer {
+				s.destroy()
+			}
+			if mut ms := s.sample_noisy(&c, &nm, 16, 1) {
+				ms.destroy()
+				ok = true
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			bool_out = dm_rejected && !ok
+		}
+		'sim_unset_optin_policies' {
+			lim := sim_test_limits(6, 4, 1024 * 1024, 1024)
+			mut fusion_unset_bad := false
+			if _ := (sim.SimulatorConfig{
+				mode:        .statevector
+				limits:      lim
+				fallback:    .fail_closed
+				rng_algo:    .pcg32_v1
+				fusion_mode: .unset
+			}).validate()
+			{
+				fusion_unset_bad = false
+			} else {
+				fusion_unset_bad = errors.code_of(err) == sim.err_invalid_config
+				errors.destroy_error(err)
+			}
+			if _ := (sim.SimulatorConfig{
+				mode:          .statevector
+				limits:        lim
+				fallback:      .fail_closed
+				rng_algo:      .pcg32_v1
+				sample_method: .unset
+			}).validate()
+			{
+				ok = true
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			bool_out = fusion_unset_bad && !ok
+		}
+		'sim_alias_vose_parity' {
+			shots := int(ctx.when_int(case_id, 'int_input')!)
+			seed := u64(ctx.when_int(case_id, 'int_arg')!)
+			lim := sim_test_limits(6, 4, 1024 * 1024, 200_000)
+			clim := quantum.preset_circuit_limits(4, 32)!
+			mut c := quantum.new_circuit(4, 4, clim)!
+			defer {
+				c.destroy()
+			}
+			// Entangle qubits 0..2; keep qubit 3 in |0> so basis states 8..15 have exact zero mass.
+			q0 := c.qubit(0)!
+			q1 := c.qubit(1)!
+			q2 := c.qubit(2)!
+			q3 := c.qubit(3)!
+			c.ry(q0, 0.7)!
+			c.ry(q1, 1.1)!
+			c.cx(q0, q1)!
+			c.ry(q2, 0.5)!
+			c.cx(q1, q2)!
+			c.rz(q2, -0.4)!
+			c.measure(q0, c.cbit(0)!)!
+			c.measure(q1, c.cbit(1)!)!
+			c.measure(q2, c.cbit(2)!)!
+			c.measure(q3, c.cbit(3)!)!
+
+			mut sv := sim.new_state_vector(4, lim)!
+			defer {
+				sv.destroy()
+			}
+			for i in 0 .. c.op_count() {
+				g := c.op_at(i)!
+				if g.kind.is_unitary() {
+					sv.apply_gate(g)!
+				}
+			}
+			dim := sv.dim()
+			mut probs := []f64{len: dim}
+			probs.flags.set(.noslices)
+			defer {
+				unsafe {
+					probs.free()
+				}
+			}
+			sv.probabilities_into(mut probs)!
+
+			// Level 1 deterministic table mass oracle.
+			mut tbl := sim.new_alias_table(probs)!
+			defer {
+				tbl.destroy()
+			}
+			mut recon := []f64{len: dim}
+			recon.flags.set(.noslices)
+			defer {
+				unsafe {
+					recon.free()
+				}
+			}
+			inv_n := 1.0 / f64(dim)
+			mut table_ok := true
+			for i in 0 .. dim {
+				bp := tbl.bucket_prob(i)!
+				ba := tbl.bucket_alias(i)!
+				if !math.is_finite(bp) || bp < 0.0 || bp > 1.0 || ba < 0 || ba >= dim {
+					table_ok = false
+				}
+				recon[i] += bp * inv_n
+				recon[ba] += (1.0 - bp) * inv_n
+			}
+			for i in 0 .. dim {
+				if probs[i] == 0.0 {
+					if recon[i] != 0.0 {
+						table_ok = false
+					}
+				} else if math.abs(recon[i] - probs[i]) > 1e-13 {
+					table_ok = false
+				}
+			}
+			bool_out = table_ok
+
+			// Level 2 statistical TVD + deterministic replay oracle.
+			mut s := sim.new_simulator(sim.SimulatorConfig{
+				mode:          .statevector
+				limits:        lim
+				fallback:      .fail_closed
+				rng_algo:      .xoshiro256ss_v1
+				sample_method: .alias_vose_v1
+			})!
+			defer {
+				s.destroy()
+			}
+			mut ms1 := s.sample(&c, shots, seed)!
+			defer {
+				ms1.destroy()
+			}
+			mut ms2 := s.sample(&c, shots, seed)!
+			defer {
+				ms2.destroy()
+			}
+			mut replay_ok := ms1.unique_outcomes() == ms2.unique_outcomes()
+			for i in 0 .. ms1.unique_outcomes() {
+				o1 := ms1.outcome_at(i)!
+				o2 := ms2.outcome_at(i)!
+				if o1.bitstring != o2.bitstring || o1.count != o2.count {
+					replay_ok = false
+				}
+			}
+			mut zeros_ok := true
+			mut tvd := 0.0
+			for i in 0 .. dim {
+				if probs[i] == 0.0 && ms1.count_of(u64(i)) != 0 {
+					zeros_ok = false
+				}
+				tvd += math.abs(ms1.empirical_prob(u64(i)) - probs[i])
+			}
+			tvd *= 0.5
+			int_out = i64(ms1.shots())
+			bool_sec = replay_ok && zeros_ok && tvd <= 0.01
+		}
+		'sim_alias_vose_midcircuit_rejected' {
+			lim := sim_test_limits(6, 4, 1024 * 1024, 4096)
+			clim := quantum.preset_circuit_limits(2, 16)!
+			mut s := sim.new_simulator(sim.SimulatorConfig{
+				mode:          .statevector
+				limits:        lim
+				fallback:      .fail_closed
+				rng_algo:      .xoshiro256ss_v1
+				sample_method: .alias_vose_v1
+			})!
+			defer {
+				s.destroy()
+			}
+			mut nm := noise.new_noise_model(noise.max_cptp_tolerance)!
+			defer {
+				nm.destroy()
+			}
+			// Verify all 4 non-terminal circuit classes fail closed on both sample and sample_noisy.
+			mut all_rejected := true
+			for kind in 0 .. 4 {
+				mut c := quantum.new_circuit(1, 1, clim)!
+				q0 := c.qubit(0)!
+				c0 := c.cbit(0)!
+				if kind == 0 {
+					c.h(q0)!
+					c.measure(q0, c0)!
+					c.x(q0)!
+				} else if kind == 1 {
+					c.reset(q0)!
+					c.measure(q0, c0)!
+				} else if kind == 2 {
+					c.measure_in_basis(q0, c0, .x)!
+				} else {
+					c.measure_in_basis(q0, c0, .y)!
+				}
+				if mut ms := s.sample(&c, 64, 7) {
+					ms.destroy()
+					all_rejected = false
+				} else {
+					code := errors.code_of(err)
+					cat := errors.code_name(errors.category_of(err))
+					errors.destroy_error(err)
+					if code != sim.err_invalid_config || cat != 'invalid_input' {
+						all_rejected = false
+					}
+				}
+				if mut msn := s.sample_noisy(&c, &nm, 64, 7) {
+					msn.destroy()
+					all_rejected = false
+				} else {
+					code := errors.code_of(err)
+					cat := errors.code_name(errors.category_of(err))
+					errors.destroy_error(err)
+					if code != sim.err_invalid_config || cat != 'invalid_input' {
+						all_rejected = false
+					}
+				}
+				c.destroy()
+			}
+			ok = !all_rejected
+			if all_rejected {
+				err_code = '${sim.err_invalid_config}'
+				category = 'invalid_input'
+			}
+			bool_out = all_rejected
+		}
+		'sim_default_zero_drift' {
+			shots := int(ctx.when_int(case_id, 'int_input')!)
+			seed := u64(ctx.when_int(case_id, 'int_arg')!)
+			lim := sim_test_limits(6, 4, 1024 * 1024, 4096)
+			clim := quantum.preset_circuit_limits(3, 32)!
+			mut c_unitary := quantum.new_circuit(3, 3, clim)!
+			defer {
+				c_unitary.destroy()
+			}
+			uq0 := c_unitary.qubit(0)!
+			uq1 := c_unitary.qubit(1)!
+			uq2 := c_unitary.qubit(2)!
+			c_unitary.rx(uq0, 0.7)!
+			c_unitary.ry(uq1, 0.9)!
+			c_unitary.cx(uq0, uq1)!
+			c_unitary.rz(uq1, -0.4)!
+			c_unitary.cx(uq1, uq2)!
+
+			// Pre-measurement amplitude bits pinned against frozen v0.1.1 IEEE-754 golden values.
+			golden_re := [u64(0x3fea871fc67520c6), 0x3f9e57a967585752, 0, 0, 0, 0, 0x3fd9a0f94c0d18fd,
+				0xbfaf68241c691a0c]!
+			golden_im := [u64(0x3fc582841bb2a214), 0xbfc2b5e281d9bfdb, 0, 0, 0, 0, 0xbfb4c7e6a418c51e,
+				0xbfd35de85aa13549]!
+			mut sv_a := sim.new_state_vector(3, lim)!
+			defer {
+				sv_a.destroy()
+			}
+			mut sv_b := sim.new_state_vector(3, lim)!
+			defer {
+				sv_b.destroy()
+			}
+			mut ra := random.seeded(random.seed_from_u64(seed), .pcg32_v1)!
+			mut rb := random.seeded(random.seed_from_u64(seed), .pcg32_v1)!
+			mut ba := sv_a.apply_circuit(&c_unitary, mut ra)!
+			defer {
+				unsafe {
+					ba.free()
+				}
+			}
+			mut bb := sv_b.apply_circuit_fused(&c_unitary, .disabled, mut rb)!
+			defer {
+				unsafe {
+					bb.free()
+				}
+			}
+			mut amp_exact := true
+			for i in 0 .. sv_a.dim() {
+				aa := sv_a.amplitude(i)!
+				ab := sv_b.amplitude(i)!
+				if math.f64_bits(aa.re) != golden_re[i] || math.f64_bits(aa.im) != golden_im[i]
+					|| math.f64_bits(ab.re) != golden_re[i]
+					|| math.f64_bits(ab.im) != golden_im[i] {
+					amp_exact = false
+				}
+			}
+			bool_out = amp_exact
+
+			// Append terminal Z measurements and verify frozen v0.1.1 PCG32 seed=77 golden counts.
+			c_unitary.measure(uq0, c_unitary.cbit(0)!)!
+			c_unitary.measure(uq1, c_unitary.cbit(1)!)!
+			c_unitary.measure(uq2, c_unitary.cbit(2)!)!
+			mut s_def := sim.new_simulator(sim.SimulatorConfig{
+				mode:     .statevector
+				limits:   lim
+				fallback: .fail_closed
+				rng_algo: .pcg32_v1
+			})!
+			defer {
+				s_def.destroy()
+			}
+			mut ms_def := s_def.sample(&c_unitary, shots, seed)!
+			defer {
+				ms_def.destroy()
+			}
+			counts_exact := ms_def.unique_outcomes() == 4 && ms_def.count_of(0) == 729
+				&& ms_def.count_of(1) == 26 && ms_def.count_of(6) == 173
+				&& ms_def.count_of(7) == 96
+			int_out = i64(ms_def.shots())
+			bool_sec = counts_exact
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -405,6 +909,13 @@ fn test_quantum_sim_contract() ! {
 		'unset-simulator-config-fails-closed',
 		'invalid-shots-rejected',
 		'classical-width-over-64-rejected',
+		'local-2q-gate-fusion-amplitude-and-norm-parity',
+		'local-fusion-respects-barrier-reset-measure-fences',
+		'fusion-rejected-in-density-and-noisy-modes',
+		'unset-fusion-or-sample-method-fails-closed',
+		'alias-vose-deterministic-table-and-tvd-parity',
+		'alias-vose-rejected-on-midcircuit-measurement',
+		'default-config-preserves-unfused-cdf-bit-exact',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'quantum-sim'

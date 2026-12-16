@@ -57,7 +57,7 @@ and is designed and gated for **0 leaks** under Linux GCC ASan/LSan/UBSan
 | --- | --- |
 | `quantum` | `Circuit` |
 | `quantum.circuitio` | `Diagnostic`, `ParseResult` |
-| `quantum.sim` | `StateVector`, `DensityMatrix`, `MeasurementSummary`, `Simulator` |
+| `quantum.sim` | `StateVector`, `DensityMatrix`, `FusedPlan`, `AliasTable`, `MeasurementSummary`, `Simulator` |
 | `quantum.stabilizer` | `Tableau`, `PauliFrame`, `Detector`, `Syndrome`, `ShotBatch` |
 | `quantum.compile` | `Topology`, `Layout`, `CompileResult` |
 | `quantum.estimate` | `Assumptions`, `Estimate` |

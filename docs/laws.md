@@ -42,6 +42,19 @@ that never duplicate internal production predicates.
   $\rho = |\psi\rangle\langle\psi|$ matches `StateVector` probabilities exactly;
   after any valid CPTP channel, $\text{Tr}(\rho) = 1$, $\rho = \rho^\dagger$,
   and $1/2^n \le \text{Tr}(\rho^2) \le 1$.
+- **Opt-In Local 1Q/2Q Gate Fusion Differential Law:** across deep random
+  1Q+2Q+CCX circuits ($n = 4..14$ qubits, $50..500$ gates), `FusionMode.local_1q`
+  and `FusionMode.local_2q` preserve complex amplitudes including global phase
+  ($\|\psi_{\text{fused}} - \psi_{\text{unfused}}\|_2 \le 10^{-12}$,
+  $\max_i |\alpha_i^{\text{fused}} - \alpha_i^{\text{ref}}| \le 10^{-12}$),
+  preserve unit norm ($|\|\psi\|_2 - 1| \le 10^{-12}$), and respect strict
+  barrier/reset/measurement fences.
+- **Walker–Vose Alias Table Exact-Mass & Statistical Law:** reconstructing
+  assigned mass from `(bucket_prob(i), bucket_alias(i))` matches exact
+  normalized Born probabilities within $10^{-13}$ with exact zero mass on
+  zero-probability states; high-shot sampling (`SampleMethod.alias_vose_v1`)
+  replays deterministically for identical seeds and satisfies TVD and pooled
+  Pearson chi-squared parity against exact $|\psi_i|^2$.
 
 ## 4. `quantum.stabilizer`
 

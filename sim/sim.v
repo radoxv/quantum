@@ -184,14 +184,17 @@ pub:
 	recommend_provider bool
 }
 
-// SimulatorConfig bundles mode, limits, fallback policy, and seeded RNG algorithm.
+// SimulatorConfig bundles mode, limits, fallback policy, seeded RNG algorithm,
+// and opt-in local gate fusion and terminal sampling policies.
 // Zero value fails validate() closed.
 pub struct SimulatorConfig {
 pub:
-	mode     SimMode
-	limits   SimLimits
-	fallback FallbackPolicy
-	rng_algo random.Algorithm
+	mode          SimMode
+	limits        SimLimits
+	fallback      FallbackPolicy
+	rng_algo      random.Algorithm
+	fusion_mode   FusionMode   = .disabled
+	sample_method SampleMethod = .cdf_binary_v1
 }
 
 // validate verifies all SimulatorConfig fields fail-closed.
@@ -204,6 +207,15 @@ pub fn (cfg SimulatorConfig) validate() ! {
 	}
 	if cfg.rng_algo == .unset {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'rng algorithm is unset')
+	}
+	if cfg.fusion_mode == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'fusion mode is unset')
+	}
+	if cfg.sample_method == .unset {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'sample method is unset')
+	}
+	if cfg.mode == .density_matrix && cfg.fusion_mode != .disabled {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'gate fusion is unsupported in density_matrix mode')
 	}
 	cfg.limits.validate()!
 }
@@ -2044,6 +2056,53 @@ fn sample_cdf_index(cdf []f64, total f64, mut rng random.Rng) !int {
 	return lo
 }
 
+// max_summary_unique_outcomes caps distinct bitstrings in MeasurementSummary safely
+// below V map metadata representability limits.
+const max_summary_unique_outcomes = 1 << 24
+
+fn check_summary_cardinality(distinct int) ! {
+	if distinct < 0 || distinct > max_summary_unique_outcomes
+		|| (distinct > 0 && !memory.check_array_metadata_cap(distinct, u64(sizeof(OutcomeCount)))) {
+		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'distinct measurement outcomes exceed representable summary limit')
+	}
+}
+
+fn record_outcome_count(mut counts_map map[u64]u64, bs u64) ! {
+	if counts_map.len >= max_summary_unique_outcomes {
+		prev := counts_map[bs]
+		if prev == 0 {
+			return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'distinct measurement outcomes exceed representable summary limit')
+		}
+		counts_map[bs] = prev + 1
+		return
+	}
+	counts_map[bs] = counts_map[bs] + 1
+}
+
+fn sift_down_outcomes(mut outcomes []OutcomeCount, start int, end int) {
+	mut root := start
+	for {
+		child := root * 2 + 1
+		if child > end {
+			break
+		}
+		mut swap_idx := root
+		if outcomes[swap_idx].bitstring < outcomes[child].bitstring {
+			swap_idx = child
+		}
+		if child + 1 <= end && outcomes[swap_idx].bitstring < outcomes[child + 1].bitstring {
+			swap_idx = child + 1
+		}
+		if swap_idx == root {
+			break
+		}
+		tmp := outcomes[root]
+		outcomes[root] = outcomes[swap_idx]
+		outcomes[swap_idx] = tmp
+		root = swap_idx
+	}
+}
+
 fn build_measurement_summary(n_cbits int, shots int, seed u64, counts_map map[u64]u64) MeasurementSummary {
 	mut outcomes := []OutcomeCount{cap: counts_map.len}
 	outcomes.flags.set(.noslices)
@@ -2053,15 +2112,18 @@ fn build_measurement_summary(n_cbits int, shots int, seed u64, counts_map map[u6
 			count:     cnt
 		}
 	}
-	// Insertion sort by bitstring ascending (zero allocations).
-	for i := 1; i < outcomes.len; i++ {
-		key := outcomes[i]
-		mut j := i - 1
-		for j >= 0 && outcomes[j].bitstring > key.bitstring {
-			outcomes[j + 1] = outcomes[j]
-			j--
+	// In-place O(U log U) heapsort by bitstring ascending (zero heap allocations).
+	n := outcomes.len
+	if n > 1 {
+		for start := (n - 2) / 2; start >= 0; start-- {
+			sift_down_outcomes(mut outcomes, start, n - 1)
 		}
-		outcomes[j + 1] = key
+		for end := n - 1; end > 0; end-- {
+			tmp := outcomes[end]
+			outcomes[end] = outcomes[0]
+			outcomes[0] = tmp
+			sift_down_outcomes(mut outcomes, 0, end - 1)
+		}
 	}
 	return MeasurementSummary{
 		n_cbits:     n_cbits
@@ -2104,34 +2166,105 @@ pub fn (s &Simulator) sample(c &quantum.Circuit, shots int, seed u64) !Measureme
 		return res
 	}
 	terminal_only := (is_terminal_z_only_int(c)!) == 1
+	if s.cfg.sample_method == .alias_vose_v1 && !terminal_only {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'alias_vose_v1 requires terminal Z-only measurements')
+	}
 	mut rng := random.seeded(random.seed_from_u64(seed), s.cfg.rng_algo) or {
 		errors.destroy_error(err)
 		return errors.new_literal(err_invalid_config, .invalid_input, 'failed to initialize seeded rng')
 	}
-	mut counts_map := map[u64]u64{}
-	defer {
-		unsafe {
-			counts_map.free()
-		}
-	}
 	n_ops := c.op_count()
 	if terminal_only {
 		mut sv := new_state_vector(c.num_qubits(), s.cfg.limits)!
-		for i in 0 .. n_ops {
-			op := c.op_at(i) or {
-				sv.destroy()
-				return map_quantum_error(err)
-			}
-			if op.kind.is_unitary() {
-				sv.apply_unitary_unchecked(op) or {
+		if s.cfg.fusion_mode == .disabled {
+			for i in 0 .. n_ops {
+				op := c.op_at(i) or {
 					sv.destroy()
-					return err
+					return map_quantum_error(err)
+				}
+				if op.kind.is_unitary() {
+					sv.apply_unitary_unchecked(op) or {
+						sv.destroy()
+						return err
+					}
 				}
 			}
+		} else {
+			mut plan := fuse_local_gates(c, s.cfg.fusion_mode) or {
+				sv.destroy()
+				return err
+			}
+			sv.apply_fused_unitaries(&plan) or {
+				plan.destroy()
+				sv.destroy()
+				return err
+			}
+			plan.destroy()
 		}
 		_ = sv.check_normalized(s.cfg.limits.norm_tolerance) or {
 			sv.destroy()
 			return err
+		}
+		if s.cfg.sample_method == .alias_vose_v1 {
+			mut probs := []f64{len: sv.state_dim}
+			probs.flags.set(.noslices)
+			for i in 0 .. sv.state_dim {
+				probs[i] = sv.amps[i].norm_sq()
+			}
+			sv.destroy()
+			mut table := new_alias_table(probs) or {
+				unsafe {
+					probs.free()
+				}
+				return err
+			}
+			unsafe {
+				probs.free()
+			}
+			defer {
+				table.destroy()
+			}
+			mut mp := extract_terminal_measures(c)!
+			defer {
+				mp.destroy()
+			}
+			nc := c.num_cbits()
+			use_hist := nc > 0 && nc <= 16 && nc <= c.num_qubits()
+				&& u64(shots) >= (u64(1) << u64(nc)) / 4
+			if use_hist {
+				hist_len := int(u64(1) << u64(nc))
+				mut hist := []u64{len: hist_len}
+				hist.flags.set(.noslices)
+				defer {
+					unsafe {
+						hist.free()
+					}
+				}
+				for _ in 0 .. shots {
+					idx := table.sample_index_unchecked(mut rng)!
+					bs := project_terminal_bitstring(idx, mp.pairs, mp.is_identity)
+					hist[int(bs)]++
+				}
+				return build_measurement_summary_from_hist(nc, shots, seed, hist)
+			}
+			mut counts_map := map[u64]u64{}
+			defer {
+				unsafe {
+					counts_map.free()
+				}
+			}
+			for _ in 0 .. shots {
+				idx := table.sample_index_unchecked(mut rng)!
+				bs := project_terminal_bitstring(idx, mp.pairs, mp.is_identity)
+				record_outcome_count(mut counts_map, bs)!
+			}
+			return build_measurement_summary(nc, shots, seed, counts_map)
+		}
+		mut counts_map := map[u64]u64{}
+		defer {
+			unsafe {
+				counts_map.free()
+			}
 		}
 		mut cdf := []f64{len: sv.state_dim}
 		cdf.flags.set(.noslices)
@@ -2176,8 +2309,16 @@ pub fn (s &Simulator) sample(c &quantum.Circuit, shots int, seed u64) !Measureme
 		unsafe {
 			cdf.free()
 		}
-	} else {
-		mut sv := new_state_vector(c.num_qubits(), s.cfg.limits)!
+		return build_measurement_summary(c.num_cbits(), shots, seed, counts_map)
+	}
+	mut counts_map := map[u64]u64{}
+	defer {
+		unsafe {
+			counts_map.free()
+		}
+	}
+	mut sv := new_state_vector(c.num_qubits(), s.cfg.limits)!
+	if s.cfg.fusion_mode == .disabled {
 		for shot in 0 .. shots {
 			if shot > 0 {
 				for i in 0 .. sv.state_dim {
@@ -2200,8 +2341,37 @@ pub fn (s &Simulator) sample(c &quantum.Circuit, shots int, seed u64) !Measureme
 			}
 			counts_map[bs] = counts_map[bs] + 1
 		}
-		sv.destroy()
+	} else {
+		mut plan := fuse_local_gates(c, s.cfg.fusion_mode) or {
+			sv.destroy()
+			return err
+		}
+		for shot in 0 .. shots {
+			if shot > 0 {
+				for i in 0 .. sv.state_dim {
+					sv.amps[i] = quantum.complex_zero()
+				}
+				sv.amps[0] = quantum.complex_one()
+			}
+			mut cbits := sv.apply_fused_plan(&plan, mut rng) or {
+				plan.destroy()
+				sv.destroy()
+				return err
+			}
+			mut bs := u64(0)
+			for k in 0 .. cbits.len {
+				if cbits[k] != 0 {
+					bs |= (u64(1) << u64(k))
+				}
+			}
+			unsafe {
+				cbits.free()
+			}
+			counts_map[bs] = counts_map[bs] + 1
+		}
+		plan.destroy()
 	}
+	sv.destroy()
 	return build_measurement_summary(c.num_cbits(), shots, seed, counts_map)
 }
 
@@ -2209,6 +2379,9 @@ pub fn (s &Simulator) sample(c &quantum.Circuit, shots int, seed u64) !Measureme
 pub fn (s &Simulator) sample_noisy(c &quantum.Circuit, model &noise.NoiseModel, shots int, seed u64) !MeasurementSummary {
 	if !s.is_valid() || !c.is_valid() || !model.is_valid() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized simulator, circuit, or noise model')
+	}
+	if s.cfg.fusion_mode != .disabled {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'gate fusion is unsupported during noisy density-matrix sampling')
 	}
 	model.validate() or {
 		errors.destroy_error(err)
@@ -2229,6 +2402,9 @@ pub fn (s &Simulator) sample_noisy(c &quantum.Circuit, model &noise.NoiseModel, 
 		return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'circuit exceeds density-matrix RAM or qubit budget')
 	}
 	terminal_only := (is_terminal_z_only_int(c)!) == 1
+	if s.cfg.sample_method == .alias_vose_v1 && !terminal_only {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'alias_vose_v1 requires terminal Z-only measurements')
+	}
 	mut rng := random.seeded(random.seed_from_u64(seed), s.cfg.rng_algo) or {
 		errors.destroy_error(err)
 		return errors.new_literal(err_invalid_config, .invalid_input, 'failed to initialize seeded rng')
@@ -2264,6 +2440,75 @@ pub fn (s &Simulator) sample_noisy(c &quantum.Circuit, model &noise.NoiseModel, 
 		if herm == 0 {
 			dm.destroy()
 			return errors.new_literal(err_norm_violation, .corrupt, 'density matrix failed Hermiticity check')
+		}
+		if s.cfg.sample_method == .alias_vose_v1 {
+			mut probs := []f64{len: dm.state_dim}
+			probs.flags.set(.noslices)
+			mut total := 0.0
+			for i in 0 .. dm.state_dim {
+				mut p := dm.entries[i * dm.state_dim + i].re
+				if p < 0.0 && p >= -tol {
+					p = 0.0
+				} else if p < 0.0 || !math.is_finite(p) {
+					dm.destroy()
+					unsafe {
+						probs.free()
+					}
+					return errors.new_literal(err_norm_violation, .corrupt, 'negative or non-finite diagonal probability')
+				}
+				total += p
+				probs[i] = p
+			}
+			dm.destroy()
+			if !math.is_finite(total) || total <= 0.0 {
+				unsafe {
+					probs.free()
+				}
+				return errors.new_literal(err_norm_violation, .corrupt, 'non-finite or zero density trace')
+			}
+			mut table := new_alias_table(probs) or {
+				unsafe {
+					probs.free()
+				}
+				return err
+			}
+			unsafe {
+				probs.free()
+			}
+			defer {
+				table.destroy()
+			}
+			mut mp := extract_terminal_measures(c)!
+			defer {
+				mp.destroy()
+			}
+			for _ in 0 .. shots {
+				idx := table.sample_index_unchecked(mut rng)!
+				mut bs := u64(0)
+				if p_ro == 0.0 {
+					bs = project_terminal_bitstring(idx, mp.pairs, mp.is_identity)
+				} else {
+					uidx := u64(idx)
+					for i in 0 .. mp.pairs.len {
+						pair := mp.pairs[i]
+						mut bit := (uidx >> u64(pair.q0)) & 1
+						u_ro := rng.next_f64_unit() or {
+							errors.destroy_error(err)
+							return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during readout noise')
+						}
+						if u_ro < p_ro {
+							bit ^= 1
+						}
+						if bit == 1 {
+							bs |= (u64(1) << u64(pair.cbit))
+						} else {
+							bs &= ~(u64(1) << u64(pair.cbit))
+						}
+					}
+				}
+				record_outcome_count(mut counts_map, bs)!
+			}
+			return build_measurement_summary(c.num_cbits(), shots, seed, counts_map)
 		}
 		mut cdf := []f64{len: dm.state_dim}
 		cdf.flags.set(.noslices)
