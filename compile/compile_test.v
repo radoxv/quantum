@@ -466,3 +466,143 @@ fn test_compile_review_fixes() ! {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_hardening_compile_after_cost_overflow_and_y_lowering() ! {
+	lim := quantum.preset_circuit_limits(4, 32)!
+
+	// BUG-4: before_cost is finite (3 ccx * 2*1.0 = 6.0), but after_cost overflows f64
+	// (27 single-qubit gates * 1e307 = +Inf); error return must not leak layouts/ops under LSan.
+	mut c_ovf := quantum.new_circuit(3, 0, lim)!
+	defer {
+		c_ovf.destroy()
+	}
+	oq0 := c_ovf.qubit(0)!
+	oq1 := c_ovf.qubit(1)!
+	oq2 := c_ovf.qubit(2)!
+	c_ovf.ccx(oq0, oq1, oq2)!
+	c_ovf.ccx(oq0, oq1, oq2)!
+	c_ovf.ccx(oq0, oq1, oq2)!
+
+	mut topo3 := compile.line_topology(3)!
+	defer {
+		topo3.destroy()
+	}
+	mut lay3 := compile.identity_layout(3)!
+	defer {
+		lay3.destroy()
+	}
+	decomp_passes := [compile.PassKind.decompose_to_basis]
+	defer {
+		unsafe { decomp_passes.free() }
+	}
+	ovf_cfg := compile.CompileConfig{
+		basis:            compile.preset_basis_clifford_t()
+		cost_model:       compile.CostModel{
+			single_qubit_cost: 1e307
+			two_qubit_cost:    1.0
+			swap_cost:         1.0
+			depth_weight:      0.0
+		}
+		passes:           decomp_passes
+		max_compiled_ops: 64
+	}
+	if mut r_ovf := compile.compile_circuit(&c_ovf, &topo3, &lay3, ovf_cfg) {
+		r_ovf.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == compile.err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// BUG-5: Lowering Y gate into {X, Z} (and {X, Z, RY}) without S/Sdg/RZ must succeed.
+	mut cy := quantum.new_circuit(1, 0, lim)!
+	defer {
+		cy.destroy()
+	}
+	cy.y(cy.qubit(0)!)!
+	mut topo1 := compile.line_topology(1)!
+	defer {
+		topo1.destroy()
+	}
+	mut lay1 := compile.identity_layout(1)!
+	defer {
+		lay1.destroy()
+	}
+	xz_basis := compile.BasisGateSet{
+		allow_x: true
+		allow_z: true
+	}
+	mut r_xz := compile.compile_circuit(&cy, &topo1, &lay1, compile.CompileConfig{
+		basis:            xz_basis
+		cost_model:       compile.CostModel{
+			single_qubit_cost: 1.0
+			two_qubit_cost:    10.0
+			swap_cost:         30.0
+			depth_weight:      1.0
+		}
+		passes:           decomp_passes
+		max_compiled_ops: 16
+	})!
+	defer {
+		r_xz.destroy()
+	}
+	mut comp_xz := r_xz.clone_circuit()!
+	defer {
+		comp_xz.destroy()
+	}
+	assert comp_xz.op_count() == 2
+	for i in 0 .. comp_xz.op_count() {
+		assert xz_basis.supports(comp_xz.op_at(i)!.kind)
+	}
+
+	// Adv M3: {X, phase, RY} with max_compiled_ops=1 must prefer 1-op RY(pi) over 3-op conjugation,
+	// and mixed {X, S, Tdg} must lower Y cleanly via Tdg, Tdg, X, S.
+	ry_basis := compile.BasisGateSet{
+		allow_x:     true
+		allow_phase: true
+		allow_ry:    true
+	}
+	mut r_ry := compile.compile_circuit(&cy, &topo1, &lay1, compile.CompileConfig{
+		basis:            ry_basis
+		cost_model:       compile.CostModel{
+			single_qubit_cost: 1.0
+			two_qubit_cost:    10.0
+			swap_cost:         30.0
+			depth_weight:      1.0
+		}
+		passes:           decomp_passes
+		max_compiled_ops: 1
+	})!
+	defer {
+		r_ry.destroy()
+	}
+	assert r_ry.op_count() == 1
+
+	mixed_basis := compile.BasisGateSet{
+		allow_x:   true
+		allow_s:   true
+		allow_tdg: true
+	}
+	mut r_mix := compile.compile_circuit(&cy, &topo1, &lay1, compile.CompileConfig{
+		basis:            mixed_basis
+		cost_model:       compile.CostModel{
+			single_qubit_cost: 1.0
+			two_qubit_cost:    10.0
+			swap_cost:         30.0
+			depth_weight:      1.0
+		}
+		passes:           decomp_passes
+		max_compiled_ops: 8
+	})!
+	defer {
+		r_mix.destroy()
+	}
+	mut comp_mix := r_mix.clone_circuit()!
+	defer {
+		comp_mix.destroy()
+	}
+	assert comp_mix.op_count() == 4
+	for i in 0 .. comp_mix.op_count() {
+		assert mixed_basis.supports(comp_mix.op_at(i)!.kind)
+	}
+}

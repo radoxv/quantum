@@ -634,3 +634,145 @@ fn test_reply_job_identity_binding_and_bitstring_width() ! {
 		errors.destroy_error(err)
 	}
 }
+
+struct TickClockState {
+mut:
+	armed bool
+	calls int
+}
+
+fn tick_mono_cb(data voidptr) u64 {
+	mut st := unsafe { &TickClockState(data) }
+	if !st.armed {
+		return 0
+	}
+	st.calls++
+	return u64(st.calls) * 10
+}
+
+fn test_hardening_backend_large_max_tracked_jobs_no_oom() ! {
+	// BUG-11: Large valid max_tracked_jobs must not pre-allocate gigabytes upfront in new_backend,
+	// and growing past initial capacity (64) must remain leak-free under -gc none.
+	mut st := MockState{}
+	cfg := make_cfg(mut st, 100_000, 1_000_000, max_int)!
+	tok := [u8(`s`), `e`, `c`]
+	defer {
+		unsafe { tok.free() }
+	}
+	mut b := new_backend(cfg, tok, 32)!
+	defer {
+		b.destroy()
+	}
+	mut bell := make_bell_circuit()!
+	defer {
+		bell.destroy()
+	}
+	io_lim := make_io_limits()!
+	mut bg := bctx.background()
+	mut key_buf := [u8(`h`), `u`, `g`, `e`, `-`, `c`, `a`, `p`, `-`, `0`, `0`]
+	defer {
+		unsafe { key_buf.free() }
+	}
+	for i in 0 .. 70 {
+		key_buf[9] = u8(`0` + (i / 10))
+		key_buf[10] = u8(`0` + (i % 10))
+		key := unsafe { tos(&key_buf[0], key_buf.len) }
+		mut jid := b.submit(mut bg, &bell, SubmitOptions{
+			shots:           10
+			idempotency_key: key
+			max_cost_micros: resources.finite_limit(5000)
+			format:          .openqasm_3
+			qasm_limits:     io_lim
+		})!
+		jid.destroy()
+	}
+	assert b.tracked_jobs() == 70
+
+	// Rev L2: Fill max_tracked_jobs = 100 (hitting 64 -> 100 clamp), reject 101st,
+	// and verify idempotent replay of entry 00 after growth returns the exact same JobId.
+	mut st100 := MockState{}
+	cfg100 := make_cfg(mut st100, 100_000, 1_000_000, 100)!
+	mut b100 := new_backend(cfg100, tok, 32)!
+	defer {
+		b100.destroy()
+	}
+	mut first_jid := JobId{}
+	defer {
+		first_jid.destroy()
+	}
+	for i in 0 .. 100 {
+		key_buf[9] = u8(`0` + (i / 10))
+		key_buf[10] = u8(`0` + (i % 10))
+		key := unsafe { tos(&key_buf[0], key_buf.len) }
+		mut jid := b100.submit(mut bg, &bell, SubmitOptions{
+			shots:           10
+			idempotency_key: key
+			max_cost_micros: resources.finite_limit(5000)
+			format:          .openqasm_3
+			qasm_limits:     io_lim
+		})!
+		if i == 0 {
+			first_jid = jid.clone()!
+		}
+		jid.destroy()
+	}
+	assert b100.tracked_jobs() == 100
+	if _ := b100.submit(mut bg, &bell, SubmitOptions{
+		shots:           10
+		idempotency_key: 'overflow-101'
+		max_cost_micros: resources.finite_limit(5000)
+		format:          .openqasm_3
+		qasm_limits:     io_lim
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+	// Replay key 00 after growth and at max_tracked_jobs capacity -> exact same JobId, no extra submit call.
+	calls_before_replay := st100.submit_calls
+	mut replayed := b100.submit(mut bg, &bell, SubmitOptions{
+		shots:           10
+		idempotency_key: 'huge-cap-00'
+		max_cost_micros: resources.finite_limit(5000)
+		format:          .openqasm_3
+		qasm_limits:     io_lim
+	})!
+	defer {
+		replayed.destroy()
+	}
+	assert replayed.equals(&first_jid)
+	assert st100.submit_calls == calls_before_replay
+
+	// Adv M7: Context expiring after initial check and quota reservation must abort before dispatch
+	// and atomically roll back both shot and cost quotas.
+	mut st_dl := MockState{}
+	cfg_dl := make_cfg(mut st_dl, 500, 5000, 8)!
+	mut b_dl := new_backend(cfg_dl, tok, 32)!
+	defer {
+		b_dl.destroy()
+	}
+	mut tc := TickClockState{}
+	mono := bctx.new_monotonic_source(tick_mono_cb, voidptr(&tc), 99)!
+	mut root := bctx.background_with_clock(mono)!
+	mut dl_ctx, mut dl_cancel := bctx.with_deadline_bounded(mut root, 15, 4, 4)!
+	defer {
+		dl_cancel.close()
+		dl_ctx.destroy()
+	}
+	tc.armed = true
+	if _ := b_dl.submit(mut dl_ctx, &bell, SubmitOptions{
+		shots:           100
+		idempotency_key: 'late-deadline-1'
+		max_cost_micros: resources.finite_limit(5000)
+		format:          .openqasm_3
+		qasm_limits:     io_lim
+	}) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_deadline_exceeded
+		errors.destroy_error(err)
+	}
+	assert st_dl.submit_calls == 0
+	assert b_dl.used_shots() == 0 && b_dl.used_cost_micros() == 0 && b_dl.tracked_jobs() == 0
+}

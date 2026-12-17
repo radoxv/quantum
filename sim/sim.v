@@ -979,6 +979,96 @@ pub fn (mut sv StateVector) apply_gate(op quantum.Operation) ! {
 	sv.apply_unitary_unchecked(op)!
 }
 
+const min_normal_prob = 2.2250738585072014e-308
+const diag_neg_tol = 1e-12
+
+fn (mut sv StateVector) renormalize_branch_scaled(mask int, want_bit int) ! {
+	mut max_out := 0.0
+	for idx in 0 .. sv.state_dim {
+		if (idx & mask) == want_bit {
+			ar := math.abs(sv.amps[idx].re)
+			ai := math.abs(sv.amps[idx].im)
+			if ar > max_out {
+				max_out = ar
+			}
+			if ai > max_out {
+				max_out = ai
+			}
+		}
+	}
+	if !math.is_finite(max_out) || max_out <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero outcome probability during measurement')
+	}
+	mut out_sq := 0.0
+	for idx in 0 .. sv.state_dim {
+		if (idx & mask) == want_bit {
+			re_s := sv.amps[idx].re / max_out
+			im_s := sv.amps[idx].im / max_out
+			out_sq += re_s * re_s + im_s * im_s
+		}
+	}
+	inv_sqrt_s := 1.0 / math.sqrt(out_sq)
+	if !math.is_finite(inv_sqrt_s) {
+		return errors.new_literal(err_norm_violation, .corrupt, 'non-finite renormalization factor during measurement')
+	}
+	for idx in 0 .. sv.state_dim {
+		if (idx & mask) == want_bit {
+			sv.amps[idx] = quantum.Complex{
+				re: (sv.amps[idx].re / max_out) * inv_sqrt_s
+				im: (sv.amps[idx].im / max_out) * inv_sqrt_s
+			}
+		} else {
+			sv.amps[idx] = quantum.complex_zero()
+		}
+	}
+}
+
+fn (mut sv StateVector) measure_z_scaled(qubit int, mut rng random.Rng) !int {
+	mask := 1 << u64(qubit)
+	mut max_abs := 0.0
+	for idx in 0 .. sv.state_dim {
+		a := sv.amps[idx]
+		if !a.is_finite() {
+			return errors.new_literal(err_norm_violation, .corrupt, 'non-finite amplitude during measurement')
+		}
+		ar := math.abs(a.re)
+		ai := math.abs(a.im)
+		if ar > max_abs {
+			max_abs = ar
+		}
+		if ai > max_abs {
+			max_abs = ai
+		}
+	}
+	if !math.is_finite(max_abs) || max_abs <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero or non-finite state norm during measurement')
+	}
+	mut sp0 := 0.0
+	mut sp1 := 0.0
+	for idx in 0 .. sv.state_dim {
+		re_s := sv.amps[idx].re / max_abs
+		im_s := sv.amps[idx].im / max_abs
+		p := re_s * re_s + im_s * im_s
+		if (idx & mask) == 0 {
+			sp0 += p
+		} else {
+			sp1 += p
+		}
+	}
+	stotal := sp0 + sp1
+	if !math.is_finite(stotal) || stotal <= 0.0 {
+		return errors.new_literal(err_norm_violation, .corrupt, 'zero or non-finite state norm during measurement')
+	}
+	u := rng.next_f64_unit() or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_invalid_config, .invalid_input, 'rng failure during measurement')
+	}
+	outcome := if u < sp1 / stotal { 1 } else { 0 }
+	want_bit := if outcome == 1 { mask } else { 0 }
+	sv.renormalize_branch_scaled(mask, want_bit)!
+	return outcome
+}
+
 fn (mut sv StateVector) measure_z(qubit int, mut rng random.Rng) !int {
 	mask := 1 << u64(qubit)
 	mut p0 := 0.0
@@ -992,8 +1082,8 @@ fn (mut sv StateVector) measure_z(qubit int, mut rng random.Rng) !int {
 		}
 	}
 	total := p0 + p1
-	if !math.is_finite(total) || total <= 0.0 {
-		return errors.new_literal(err_norm_violation, .corrupt, 'zero or non-finite state norm during measurement')
+	if !math.is_finite(total) || total < min_normal_prob {
+		return sv.measure_z_scaled(qubit, mut rng)
 	}
 	u := rng.next_f64_unit() or {
 		errors.destroy_error(err)
@@ -1005,8 +1095,15 @@ fn (mut sv StateVector) measure_z(qubit int, mut rng random.Rng) !int {
 	if !math.is_finite(p_out) || p_out <= 0.0 {
 		return errors.new_literal(err_norm_violation, .corrupt, 'zero outcome probability during measurement')
 	}
-	inv_sqrt := 1.0 / math.sqrt(p_out)
 	want_bit := if outcome == 1 { mask } else { 0 }
+	if p_out < min_normal_prob {
+		sv.renormalize_branch_scaled(mask, want_bit)!
+		return outcome
+	}
+	inv_sqrt := 1.0 / math.sqrt(p_out)
+	if !math.is_finite(inv_sqrt) {
+		return errors.new_literal(err_norm_violation, .corrupt, 'non-finite renormalization factor during measurement')
+	}
 	for idx in 0 .. sv.state_dim {
 		if (idx & mask) == want_bit {
 			sv.amps[idx] = sv.amps[idx].scale(inv_sqrt)
@@ -1698,8 +1795,16 @@ fn (mut dm DensityMatrix) measure_z_projective(qubit int, mut rng random.Rng) !i
 	mask := 1 << u64(qubit)
 	mut p0 := 0.0
 	mut p1 := 0.0
+	mut min_diag := 0.0
 	for idx in 0 .. dim {
-		p := dm.entries[idx * dim + idx].re
+		e := dm.entries[idx * dim + idx]
+		if !e.is_finite() {
+			return errors.new_literal(err_norm_violation, .corrupt, 'non-finite diagonal entry during density measurement')
+		}
+		if e.re < min_diag {
+			min_diag = e.re
+		}
+		p := if e.re < 0.0 { 0.0 } else { e.re }
 		if (idx & mask) == 0 {
 			p0 += p
 		} else {
@@ -1709,6 +1814,9 @@ fn (mut dm DensityMatrix) measure_z_projective(qubit int, mut rng random.Rng) !i
 	total := p0 + p1
 	if !math.is_finite(total) || total <= 0.0 {
 		return errors.new_literal(err_norm_violation, .corrupt, 'zero or non-finite trace during density measurement')
+	}
+	if min_diag < -diag_neg_tol * total {
+		return errors.new_literal(err_norm_violation, .corrupt, 'negative diagonal probability during density measurement')
 	}
 	u := rng.next_f64_unit() or {
 		errors.destroy_error(err)
@@ -1721,14 +1829,42 @@ fn (mut dm DensityMatrix) measure_z_projective(qubit int, mut rng random.Rng) !i
 		return errors.new_literal(err_norm_violation, .corrupt, 'zero outcome probability during measurement')
 	}
 	inv_p := 1.0 / p_out
+	if !math.is_finite(inv_p) {
+		return errors.new_literal(err_norm_violation, .corrupt, 'non-finite renormalization factor during density measurement')
+	}
 	want_bit := if outcome == 1 { mask } else { 0 }
+	for r in 0 .. dim {
+		if (r & mask) != want_bit {
+			continue
+		}
+		row_off := r * dim
+		diag_re := dm.entries[row_off + r].re
+		if diag_re < -diag_neg_tol * p_out {
+			return errors.new_literal(err_norm_violation, .corrupt, 'negative retained diagonal probability during density measurement')
+		}
+		for c in 0 .. dim {
+			if (c & mask) == want_bit {
+				entry := dm.entries[row_off + c]
+				if !entry.is_finite() || !entry.scale(inv_p).is_finite() {
+					return errors.new_literal(err_norm_violation, .corrupt, 'non-finite renormalized entry during density measurement')
+				}
+			}
+		}
+	}
 	z := quantum.complex_zero()
 	for r in 0 .. dim {
 		row_off := r * dim
 		r_keep := (r & mask) == want_bit
 		for c in 0 .. dim {
 			if r_keep && (c & mask) == want_bit {
-				dm.entries[row_off + c] = dm.entries[row_off + c].scale(inv_p)
+				mut scaled := dm.entries[row_off + c].scale(inv_p)
+				if r == c && scaled.re < 0.0 {
+					scaled = quantum.Complex{
+						re: 0.0
+						im: scaled.im
+					}
+				}
+				dm.entries[row_off + c] = scaled
 			} else {
 				dm.entries[row_off + c] = z
 			}

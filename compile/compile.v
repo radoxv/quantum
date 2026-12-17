@@ -1163,6 +1163,37 @@ fn run_merge_rotations(ops []quantum.Operation, num_qubits int) ![]quantum.Opera
 	return out
 }
 
+const max_exact_pi_shift_angle = 1e3
+
+fn can_lower_s(b BasisGateSet) bool {
+	return b.allow_s || b.allow_rz || b.allow_phase || b.allow_t || b.allow_u3
+}
+
+fn can_lower_sdg(b BasisGateSet) bool {
+	return b.allow_sdg || b.allow_rz || b.allow_phase || b.allow_tdg || b.allow_u3
+}
+
+fn append_rz_plus_pi(mut out []quantum.Operation, q0 int, angle f64, max_ops int) ! {
+	if math.abs(angle) <= max_exact_pi_shift_angle {
+		append_compile_op(mut out, quantum.Operation{
+			kind:  .rz
+			q0:    q0
+			theta: angle + math.pi
+		}, max_ops)!
+		return
+	}
+	append_compile_op(mut out, quantum.Operation{
+		kind:  .rz
+		q0:    q0
+		theta: angle
+	}, max_ops)!
+	append_compile_op(mut out, quantum.Operation{
+		kind:  .rz
+		q0:    q0
+		theta: math.pi
+	}, max_ops)!
+}
+
 fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.Operation, max_ops int, depth int) ! {
 	if depth > 6 {
 		return errors.new_literal(err_unsupported_gate_lowering, .unsupported, 'gate lowering recursion limit exceeded')
@@ -1457,13 +1488,7 @@ fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.O
 			}
 		}
 		.y {
-			if basis.allow_x && (basis.allow_rz || basis.allow_z || (basis.allow_s && basis.allow_sdg)) {
-				emit_lowered_op(quantum.Operation{ kind: .sdg, q0: op.q0 }, basis, mut out,
-					max_ops, depth + 1)!
-				append_compile_op(mut out, quantum.Operation{ kind: .x, q0: op.q0 }, max_ops)!
-				emit_lowered_op(quantum.Operation{ kind: .s, q0: op.q0 }, basis, mut out,
-					max_ops, depth + 1)!
-			} else if basis.allow_ry {
+			if basis.allow_ry {
 				append_compile_op(mut out, quantum.Operation{
 					kind:  .ry
 					q0:    op.q0
@@ -1477,6 +1502,15 @@ fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.O
 					phi:   math.pi * 0.5
 					lam:   math.pi * 0.5
 				}, max_ops)!
+			} else if basis.allow_x && basis.allow_z {
+				append_compile_op(mut out, quantum.Operation{ kind: .x, q0: op.q0 }, max_ops)!
+				append_compile_op(mut out, quantum.Operation{ kind: .z, q0: op.q0 }, max_ops)!
+			} else if basis.allow_x && can_lower_s(basis) && can_lower_sdg(basis) {
+				emit_lowered_op(quantum.Operation{ kind: .sdg, q0: op.q0 }, basis, mut out,
+					max_ops, depth + 1)!
+				append_compile_op(mut out, quantum.Operation{ kind: .x, q0: op.q0 }, max_ops)!
+				emit_lowered_op(quantum.Operation{ kind: .s, q0: op.q0 }, basis, mut out,
+					max_ops, depth + 1)!
 			} else {
 				return errors.new_literal(err_unsupported_gate_lowering, .unsupported, 'cannot lower y gate into target basis')
 			}
@@ -1541,11 +1575,6 @@ fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.O
 		}
 		.rx {
 			if basis.allow_rz && basis.allow_sx {
-				theta_pi := op.theta + math.pi
-				if !math.is_finite(theta_pi) {
-					return errors.new_literal(err_unsupported_gate_lowering, .unsupported,
-						'non-finite lowered gate angle')
-				}
 				half_pi := math.pi * 0.5
 				append_compile_op(mut out, quantum.Operation{
 					kind:  .rz
@@ -1553,11 +1582,7 @@ fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.O
 					theta: half_pi
 				}, max_ops)!
 				append_compile_op(mut out, quantum.Operation{ kind: .sx, q0: op.q0 }, max_ops)!
-				append_compile_op(mut out, quantum.Operation{
-					kind:  .rz
-					q0:    op.q0
-					theta: theta_pi
-				}, max_ops)!
+				append_rz_plus_pi(mut out, op.q0, op.theta, max_ops)!
 				append_compile_op(mut out, quantum.Operation{ kind: .sx, q0: op.q0 }, max_ops)!
 				append_compile_op(mut out, quantum.Operation{
 					kind:  .rz
@@ -1586,17 +1611,8 @@ fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.O
 		}
 		.ry {
 			if basis.allow_rz && basis.allow_sx {
-				theta_pi := op.theta + math.pi
-				if !math.is_finite(theta_pi) {
-					return errors.new_literal(err_unsupported_gate_lowering, .unsupported,
-						'non-finite lowered gate angle')
-				}
 				append_compile_op(mut out, quantum.Operation{ kind: .sx, q0: op.q0 }, max_ops)!
-				append_compile_op(mut out, quantum.Operation{
-					kind:  .rz
-					q0:    op.q0
-					theta: theta_pi
-				}, max_ops)!
+				append_rz_plus_pi(mut out, op.q0, op.theta, max_ops)!
 				append_compile_op(mut out, quantum.Operation{ kind: .sx, q0: op.q0 }, max_ops)!
 				append_compile_op(mut out, quantum.Operation{
 					kind:  .rz
@@ -1647,29 +1663,15 @@ fn emit_lowered_op(op quantum.Operation, basis BasisGateSet, mut out []quantum.O
 					theta: op.phi
 				}, max_ops)!
 			} else if basis.allow_rz && basis.allow_sx {
-				theta_pi := op.theta + math.pi
-				phi_pi := op.phi + math.pi
-				if !math.is_finite(theta_pi) || !math.is_finite(phi_pi) {
-					return errors.new_literal(err_unsupported_gate_lowering, .unsupported,
-						'non-finite lowered gate angle')
-				}
 				append_compile_op(mut out, quantum.Operation{
 					kind:  .rz
 					q0:    op.q0
 					theta: op.lam
 				}, max_ops)!
 				append_compile_op(mut out, quantum.Operation{ kind: .sx, q0: op.q0 }, max_ops)!
-				append_compile_op(mut out, quantum.Operation{
-					kind:  .rz
-					q0:    op.q0
-					theta: theta_pi
-				}, max_ops)!
+				append_rz_plus_pi(mut out, op.q0, op.theta, max_ops)!
 				append_compile_op(mut out, quantum.Operation{ kind: .sx, q0: op.q0 }, max_ops)!
-				append_compile_op(mut out, quantum.Operation{
-					kind:  .rz
-					q0:    op.q0
-					theta: phi_pi
-				}, max_ops)!
+				append_rz_plus_pi(mut out, op.q0, op.phi, max_ops)!
 			} else {
 				return errors.new_literal(err_unsupported_gate_lowering, .unsupported, 'cannot lower u3 gate into target basis')
 			}
@@ -1933,6 +1935,53 @@ fn compile_circuit_pipeline(c &quantum.Circuit, topology &Topology, mut cur_layo
 	return ran_decompose, ran_route, inserted_swaps
 }
 
+fn remap_ops_by_layout(mut ops []quantum.Operation, lay &Layout) ! {
+	for i in 0 .. ops.len {
+		op := ops[i]
+		ar := op.kind.arity()
+		if ar == 1 {
+			p0 := lay.physical_of(op.q0)!
+			ops[i] = quantum.Operation{
+				kind:  op.kind
+				q0:    p0
+				cbit:  op.cbit
+				basis: op.basis
+				theta: op.theta
+				phi:   op.phi
+				lam:   op.lam
+			}
+		} else if ar == 2 {
+			p0 := lay.physical_of(op.q0)!
+			p1 := lay.physical_of(op.q1)!
+			ops[i] = quantum.Operation{
+				kind:  op.kind
+				q0:    p0
+				q1:    p1
+				cbit:  op.cbit
+				basis: op.basis
+				theta: op.theta
+				phi:   op.phi
+				lam:   op.lam
+			}
+		} else if ar == 3 {
+			p0 := lay.physical_of(op.q0)!
+			p1 := lay.physical_of(op.q1)!
+			p2 := lay.physical_of(op.q2)!
+			ops[i] = quantum.Operation{
+				kind:  op.kind
+				q0:    p0
+				q1:    p1
+				q2:    p2
+				cbit:  op.cbit
+				basis: op.basis
+				theta: op.theta
+				phi:   op.phi
+				lam:   op.lam
+			}
+		}
+	}
+}
+
 // compile_circuit transforms c through cfg.passes against topology and initial_layout,
 // returning an equivalent compiled circuit (up to global phase and final_layout).
 pub fn compile_circuit(c &quantum.Circuit, topology &Topology, initial_layout &Layout, cfg CompileConfig) !CompileResult {
@@ -1994,7 +2043,14 @@ pub fn compile_circuit(c &quantum.Circuit, topology &Topology, initial_layout &L
 			}
 		}
 	}
-	if ran_route != 0 {
+	if ran_route == 0 {
+		remap_ops_by_layout(mut ops, &cur_layout) or {
+			cur_layout.destroy()
+			init_layout.destroy()
+			unsafe { ops.free() }
+			return err
+		}
+	} else {
 		for op in ops {
 			if op.kind.arity() == 2 {
 				if op.q0 < 0 || op.q0 >= topology.n_qubits || op.q1 < 0
@@ -2022,7 +2078,12 @@ pub fn compile_circuit(c &quantum.Circuit, topology &Topology, initial_layout &L
 		max_ops:       cfg.max_compiled_ops
 		max_registers: in_lim.max_registers
 	}
-	after_cost := cfg.cost_model.evaluate_ops(ops, out_qubits)!
+	after_cost := cfg.cost_model.evaluate_ops(ops, out_qubits) or {
+		cur_layout.destroy()
+		init_layout.destroy()
+		unsafe { ops.free() }
+		return err
+	}
 	mut out_circ := quantum.new_circuit(out_qubits, out_cbits, out_lim) or {
 		cur_layout.destroy()
 		init_layout.destroy()

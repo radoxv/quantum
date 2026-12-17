@@ -682,3 +682,434 @@ fn test_qasm_parser_growth_and_dialect_strictness() {
 	assert d_bc.kind == .unsupported_gate && d_bc.code == err_unsupported_feature
 	d_bc.destroy()
 }
+
+fn test_hardening_qasm_reg_names_control_bytes_and_large_output_limit() {
+	lim := default_limits()
+
+	// BUG-1: Uppercase/underscore register names and OpenQASM keywords must fail
+	// with circuitio.err_semantic_invalid and accurate 1-based line/column diagnostics.
+	bad_reg_upper := 'OPENQASM 3.0;\nqubit[2] Q;\nh Q[0];\n'
+	if mut r := parse_qasm(bad_reg_upper, .openqasm_3, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_semantic_invalid)
+	}
+	mut d_upper := diagnose_qasm(bad_reg_upper, .openqasm_3, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_upper.kind == .semantic_invalid && d_upper.code == err_semantic_invalid
+	assert d_upper.line == 2 && d_upper.column == 10
+	d_upper.destroy()
+
+	bad_reg_under := 'OPENQASM 2.0;\nqreg _q[2];\nh _q[0];\n'
+	if mut r := parse_qasm(bad_reg_under, .openqasm_2, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_semantic_invalid)
+	}
+	mut d_under := diagnose_qasm(bad_reg_under, .openqasm_2, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_under.kind == .semantic_invalid && d_under.code == err_semantic_invalid
+	assert d_under.line == 2 && d_under.column == 6
+	d_under.destroy()
+
+	bad_reg_kw := 'OPENQASM 3.0;\nqubit[1] q;\nbit[1] measure;\n'
+	if mut r := parse_qasm(bad_reg_kw, .openqasm_3, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_semantic_invalid)
+	}
+	mut d_kw := diagnose_qasm(bad_reg_kw, .openqasm_3, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_kw.kind == .semantic_invalid && d_kw.code == err_semantic_invalid
+	assert d_kw.line == 3 && d_kw.column == 8
+	d_kw.destroy()
+
+	// Profile-specific keywords: `bit` is valid in OpenQASM 2.0, `opaque` is reserved in 2.0, `int` in 3.0.
+	mut r_q2_bit := parse_qasm('OPENQASM 2.0;\nqreg bit[1];\nh bit[0];\n', .openqasm_2,
+		lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert r_q2_bit.op_count() == 1
+	r_q2_bit.destroy()
+
+	if mut r := parse_qasm('OPENQASM 2.0;\nqreg opaque[1];\n', .openqasm_2, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_semantic_invalid)
+	}
+	if mut r := parse_qasm('OPENQASM 3.0;\nqubit[1] int;\n', .openqasm_3, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_semantic_invalid)
+	}
+	if mut r := parse_qasm('OPENQASM 2.0;\nqreg pi[1];\n', .openqasm_2, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_semantic_invalid)
+	}
+	// Adv Round-2 M4 + Round-3 M3: OpenQASM 3.0 lexer keywords (`break`, `true`, `duration`, `ctrl`, `im`)
+	// are rejected, while `opaque`, `dim`, `switch`, `case`, `default`, `nop` are valid OpenQASM 3.0 identifiers.
+	bad_q3_cases := ['OPENQASM 3.0;\nqubit[1] break;\n', 'OPENQASM 3.0;\nqubit[1] true;\n',
+		'OPENQASM 3.0;\nqubit[1] duration;\n', 'OPENQASM 3.0;\nqubit[1] ctrl;\n',
+		'OPENQASM 3.0;\nqubit[1] im;\n']!
+	for bad_q3 in bad_q3_cases {
+		if mut r := parse_qasm(bad_q3, .openqasm_3, lim) {
+			r.destroy()
+			assert false
+		} else {
+			expect_err(err, err_semantic_invalid)
+		}
+	}
+	ok_q3_cases := ['OPENQASM 3.0;\nqubit[1] opaque;\nh opaque[0];\n',
+		'OPENQASM 3.0;\nqubit[1] dim;\nh dim[0];\n',
+		'OPENQASM 3.0;\nqubit[1] q;\nbit[1] switch;\nswitch[0] = measure q[0];\n',
+		'OPENQASM 3.0;\nqubit[1] case;\nh case[0];\n', 'OPENQASM 3.0;\nqubit[1] default;\nh default[0];\n',
+		'OPENQASM 3.0;\nqubit[1] nop;\nh nop[0];\n']!
+	for ok_q3 in ok_q3_cases {
+		mut r_ok := parse_qasm(ok_q3, .openqasm_3, lim) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert r_ok.op_count() == 1
+		r_ok.destroy()
+	}
+
+	// BUG-2: Embedded NUL, ASCII control bytes, and bare CR must be rejected; CRLF remains valid.
+	nul_src := 'OPENQASM 3.0;\n// bad\x00comment\nqubit[1] q;\nh q[0];\n'
+	if mut r := parse_qasm(nul_src, .openqasm_3, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_syntax_invalid)
+	}
+	mut d_nul := diagnose_qasm(nul_src, .openqasm_3, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_nul.kind == .syntax_invalid && d_nul.code == err_syntax_invalid
+	assert d_nul.line == 2 && d_nul.column == 7
+	d_nul.destroy()
+
+	ctrl_src := 'OPENQASM 2.0;\n/* bell\x07 */\nqreg q[1];\nh q[0];\n'
+	if mut r := parse_qasm(ctrl_src, .openqasm_2, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_syntax_invalid)
+	}
+	mut d_ctrl := diagnose_qasm(ctrl_src, .openqasm_2, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_ctrl.kind == .syntax_invalid && d_ctrl.code == err_syntax_invalid
+	assert d_ctrl.line == 2 && d_ctrl.column == 8
+	d_ctrl.destroy()
+
+	bare_cr_src := 'OPENQASM 3.0;\rqubit[1] q;\r//comment\rx q[0];\r'
+	if mut r := parse_qasm(bare_cr_src, .openqasm_3, lim) {
+		r.destroy()
+		assert false
+	} else {
+		expect_err(err, err_syntax_invalid)
+	}
+	mut d_cr := diagnose_qasm(bare_cr_src, .openqasm_3, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert d_cr.kind == .syntax_invalid && d_cr.code == err_syntax_invalid
+	assert d_cr.line == 1 && d_cr.column == 14
+	d_cr.destroy()
+
+	mut r_crlf := parse_qasm('OPENQASM 3.0;\r\nqubit[1] q;\r\n// ok\r\nx q[0];\r\n', .openqasm_3,
+		lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert r_crlf.op_count() == 1
+	r_crlf.destroy()
+
+	// BUG-3 + Rev M1: Huge valid max_output_bytes, multi-doubling growth (>512 B),
+	// non-power-of-two clamp, exact-fit, and exact limit_exceeded with atomic dst.
+	mut c := quantum.new_circuit(2, 2, lim.circuit_limits) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		c.destroy()
+	}
+	q0 := c.qubit(0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	q1 := c.qubit(1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	c0 := c.cbit(0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	for _ in 0 .. 25 {
+		c.h(q0) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		c.cx(q0, q1) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+	}
+	c.measure(q0, c0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	huge_out_lim := IoLimits{
+		max_input_bytes:  4096
+		max_output_bytes: max_int
+		max_lines:        128
+		max_diagnostics:  16
+		circuit_limits:   lim.circuit_limits
+	}
+	qasm_huge := to_qasm(&c, .openqasm_3, huge_out_lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { qasm_huge.free() }
+	}
+	assert qasm_huge.len > 512
+
+	exact_lim := IoLimits{
+		max_input_bytes:  4096
+		max_output_bytes: qasm_huge.len
+		max_lines:        128
+		max_diagnostics:  16
+		circuit_limits:   lim.circuit_limits
+	}
+	qasm_exact := to_qasm(&c, .openqasm_3, exact_lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { qasm_exact.free() }
+	}
+	assert qasm_exact == qasm_huge
+
+	mut out_buf := []u8{len: qasm_huge.len + 64, init: u8(0xa5)}
+	defer {
+		unsafe { out_buf.free() }
+	}
+	n_qasm := write_qasm_into(&c, .openqasm_3, mut out_buf, huge_out_lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert n_qasm == qasm_huge.len
+	for i in 0 .. n_qasm {
+		assert out_buf[i] == qasm_huge[i]
+	}
+
+	// One byte short of exact length must fail with err_limit_exceeded after growth, leaving dst untouched.
+	short_lim := IoLimits{
+		max_input_bytes:  4096
+		max_output_bytes: qasm_huge.len - 1
+		max_lines:        128
+		max_diagnostics:  16
+		circuit_limits:   lim.circuit_limits
+	}
+	mut sentinel_dst := []u8{len: qasm_huge.len + 16, init: u8(0xa5)}
+	defer {
+		unsafe { sentinel_dst.free() }
+	}
+	if _ := write_qasm_into(&c, .openqasm_3, mut sentinel_dst, short_lim) {
+		assert false
+	} else {
+		expect_err(err, err_limit_exceeded)
+	}
+	for b in sentinel_dst {
+		assert b == u8(0xa5)
+	}
+
+	// Non-power-of-two clamp (output in 257..300 bytes with max_output_bytes = 300).
+	mut c_med := quantum.new_circuit(2, 1, lim.circuit_limits) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		c_med.destroy()
+	}
+	mq0 := c_med.qubit(0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mq1 := c_med.qubit(1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	for _ in 0 .. 16 {
+		c_med.cx(mq0, mq1) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+	}
+	clamp_lim := IoLimits{
+		max_input_bytes:  4096
+		max_output_bytes: 300
+		max_lines:        128
+		max_diagnostics:  16
+		circuit_limits:   lim.circuit_limits
+	}
+	qasm_clamp := to_qasm(&c_med, .openqasm_3, clamp_lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { qasm_clamp.free() }
+	}
+	assert qasm_clamp.len > 256 && qasm_clamp.len <= 300
+
+	base := preset_qir_base_profile(4, 4) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	n_json := write_qir_manifest_json_into(&c, base, mut out_buf, huge_out_lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert n_json > 0
+
+	// Adv H4 + Rev L3 + Adv L2: Empty circuit zero-alloc fast path, wide circuit rejected
+	// against IoLimits.circuit_limits, and sparse-map fallback tested with 2q/3q ops across >16 qubits
+	// plus repeated measurements on the same high-index qubit with NO intervening unitary.
+	wide_clim := quantum.preset_circuit_limits(1_000_000, 64) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mut c_empty := quantum.new_circuit(1_000_000, 1, wide_clim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		c_empty.destroy()
+	}
+	rep_empty := base.check_circuit(&c_empty) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert rep_empty.is_valid() && !rep_empty.compatible && rep_empty.mid_circuit_measures == 0
+
+	mut c_wide := quantum.new_circuit(1_000_000, 2, wide_clim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		c_wide.destroy()
+	}
+	wc0 := c_wide.cbit(0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	wc1 := c_wide.cbit(1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	for k in 0 .. 10 {
+		qa := c_wide.qubit(500_000 + k * 3) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		qb := c_wide.qubit(500_001 + k * 3) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		qc := c_wide.qubit(500_002 + k * 3) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		c_wide.cx(qa, qb) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		c_wide.ccx(qa, qb, qc) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+	}
+	// Repeated measurement on the SAME high-index qubit (999_999) with NO later unitary:
+	// only the sparse last_touch_map detects mid_circuit_measures == 1!
+	q_hi := c_wide.qubit(999_999) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	c_wide.measure(q_hi, wc0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	c_wide.measure(q_hi, wc1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := write_qir_manifest_json_into(&c_wide, base, mut out_buf, lim) {
+		assert false
+	} else {
+		expect_err(err, err_limit_exceeded)
+	}
+	rep_wide := base.check_circuit(&c_wide) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert rep_wide.is_valid() && !rep_wide.compatible && rep_wide.mid_circuit_measures == 1
+}
