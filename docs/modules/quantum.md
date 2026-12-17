@@ -31,7 +31,7 @@ structural circuit validation with explicit `CircuitLimits`.
 
 ## Public Types & Functions
 
-- `pub const version = '0.2.0'`, `pub const max_register_name_bytes = 64`
+- `pub const version = '0.2.1'`, `pub const max_register_name_bytes = 64`
 - `pub fn has_physical_qubit_hardware() bool` (always `false`)
 - `Complex` (`re`, `im`): `new_complex`, `complex_zero`, `complex_one`, `complex_i`, `add`, `sub`, `mul`, `conj`, `scale`, `norm_sq`, `abs`, `is_finite`, `approx_eq`.
 - Enums (`.unset` first): `GateKind` (`arity`, `param_count`, `is_clifford`, `is_unitary`, `is_measurement`, `name`), `Basis`, `RegisterKind`.

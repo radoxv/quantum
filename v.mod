@@ -1,7 +1,7 @@
 Module {
 	name: 'quantum'
 	description: 'Explicit-policy quantum circuit IR, OpenQASM/QIR interchange, classical statevector/density-matrix and Clifford stabilizer simulation, compilation, fault-tolerant estimation, noise/QEC decoding, and remote provider adapters for V'
-	version: '0.2.0'
+	version: '0.2.1'
 	license: 'MIT'
 	author: 'Lukasz Radkiewicz'
 	repo_url: 'https://github.com/radoxv/quantum'
