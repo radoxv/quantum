@@ -22,6 +22,8 @@ pub const err_semantic_invalid = 210108
 const max_expr_depth = 32
 const max_qasm_ops_cap = 1 << 20
 const max_qasm_regs_cap = 1 << 16
+const initial_qasm_buf_cap = 256
+const max_qir_manifest_staged_bytes = 4096
 
 // FormatProfile selects the interchange format or QIR execution profile.
 // Zero value .unset fails closed.
@@ -206,45 +208,100 @@ pub fn (p QirProfile) check_circuit(c &quantum.Circuit) !ProfileCheckReport {
 	nc := c.num_cbits()
 	n_ops := c.op_count()
 	mut compatible := nq <= p.max_qubits && nc <= p.max_cbits
+	if n_ops == 0 {
+		return ProfileCheckReport{
+			checked:              true
+			compatible:           compatible
+			mid_circuit_measures: 0
+			reset_count:          0
+			violation_code:       if compatible { 0 } else { err_profile_violation }
+		}
+	}
 	mut last_unitary_or_reset := -1
-	mut last_touch := []int{len: nq, init: -1}
-	defer {
-		unsafe { last_touch.free() }
-	}
-	for i in 0 .. n_ops {
-		op := c.op_at(i)!
-		if op.kind == .barrier {
-			continue
-		}
-		if op.kind.is_unitary() || op.kind == .reset {
-			last_unitary_or_reset = i
-		}
-		ar := op.kind.arity()
-		if ar >= 1 && op.q0 >= 0 && op.q0 < nq {
-			last_touch[op.q0] = i
-		}
-		if ar >= 2 && op.q1 >= 0 && op.q1 < nq {
-			last_touch[op.q1] = i
-		}
-		if ar >= 3 && op.q2 >= 0 && op.q2 < nq {
-			last_touch[op.q2] = i
-		}
-	}
 	mut mid_measures := 0
 	mut resets := 0
-	for i in 0 .. n_ops {
-		op := c.op_at(i)!
-		if op.kind == .reset {
-			resets++
-			if !p.allow_reset {
-				compatible = false
+	if nq <= 4096 {
+		mut last_touch := []int{len: nq, init: -1}
+		unsafe {
+			last_touch.flags.set(.noslices)
+		}
+		defer {
+			unsafe { last_touch.free() }
+		}
+		for i in 0 .. n_ops {
+			op := c.op_at(i)!
+			if op.kind == .barrier {
+				continue
 			}
-		} else if op.kind == .measure {
-			if op.basis != .z {
-				compatible = false
+			if op.kind.is_unitary() || op.kind == .reset {
+				last_unitary_or_reset = i
 			}
-			if i < last_unitary_or_reset || (op.q0 >= 0 && op.q0 < nq && i < last_touch[op.q0]) {
-				mid_measures++
+			ar := op.kind.arity()
+			if ar >= 1 && op.q0 >= 0 && op.q0 < nq {
+				last_touch[op.q0] = i
+			}
+			if ar >= 2 && op.q1 >= 0 && op.q1 < nq {
+				last_touch[op.q1] = i
+			}
+			if ar >= 3 && op.q2 >= 0 && op.q2 < nq {
+				last_touch[op.q2] = i
+			}
+		}
+		for i in 0 .. n_ops {
+			op := c.op_at(i)!
+			if op.kind == .reset {
+				resets++
+				if !p.allow_reset {
+					compatible = false
+				}
+			} else if op.kind == .measure {
+				if op.basis != .z {
+					compatible = false
+				}
+				if i < last_unitary_or_reset || (op.q0 >= 0 && op.q0 < nq && i < last_touch[op.q0]) {
+					mid_measures++
+				}
+			}
+		}
+	} else {
+		mut last_touch_map := map[int]int{}
+		defer {
+			unsafe { last_touch_map.free() }
+		}
+		for i in 0 .. n_ops {
+			op := c.op_at(i)!
+			if op.kind == .barrier {
+				continue
+			}
+			if op.kind.is_unitary() || op.kind == .reset {
+				last_unitary_or_reset = i
+			}
+			ar := op.kind.arity()
+			if ar >= 1 && op.q0 >= 0 && op.q0 < nq {
+				last_touch_map[op.q0] = i + 1
+			}
+			if ar >= 2 && op.q1 >= 0 && op.q1 < nq {
+				last_touch_map[op.q1] = i + 1
+			}
+			if ar >= 3 && op.q2 >= 0 && op.q2 < nq {
+				last_touch_map[op.q2] = i + 1
+			}
+		}
+		for i in 0 .. n_ops {
+			op := c.op_at(i)!
+			if op.kind == .reset {
+				resets++
+				if !p.allow_reset {
+					compatible = false
+				}
+			} else if op.kind == .measure {
+				if op.basis != .z {
+					compatible = false
+				}
+				last_q := if op.q0 >= 0 && op.q0 < nq { last_touch_map[op.q0] - 1 } else { -1 }
+				if i < last_unitary_or_reset || i < last_q {
+					mid_measures++
+				}
 			}
 		}
 	}
@@ -347,42 +404,71 @@ pub fn (mut r ParseResult) destroy() {
 
 // --- Zero-alloc ASCII formatting helpers for QASM output ---
 
-fn append_byte(mut buf []u8, b u8, max_bytes int) ! {
-	if buf.len >= max_bytes {
+fn ensure_qasm_cap(mut buf []u8, extra int, max_bytes int) ! {
+	if extra < 0 || extra > max_bytes - buf.len {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'output exceeds max_output_bytes')
 	}
+	need := buf.len + extra
+	if need <= buf.cap {
+		return
+	}
+	mut new_cap := if buf.cap == 0 { initial_qasm_buf_cap } else { buf.cap }
+	for new_cap < need {
+		if new_cap > max_bytes / 2 {
+			new_cap = max_bytes
+			break
+		}
+		new_cap *= 2
+	}
+	if new_cap > max_bytes {
+		new_cap = max_bytes
+	}
+	mut next_buf := []u8{cap: new_cap}
+	unsafe {
+		next_buf.flags.set(.noslices)
+	}
+	for i in 0 .. buf.len {
+		next_buf << buf[i]
+	}
+	unsafe {
+		buf.free()
+		buf = next_buf
+	}
+}
+
+fn append_byte(mut buf []u8, b u8, max_bytes int) ! {
+	ensure_qasm_cap(mut buf, 1, max_bytes)!
 	buf << b
 }
 
 fn append_str(mut buf []u8, s string, max_bytes int) ! {
-	if s.len > max_bytes - buf.len {
-		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'output exceeds max_output_bytes')
-	}
+	ensure_qasm_cap(mut buf, s.len, max_bytes)!
 	for i in 0 .. s.len {
 		buf << s[i]
 	}
 }
 
 fn append_int(mut buf []u8, val int, max_bytes int) ! {
-	mut v := i64(val)
+	v := i64(val)
+	mut uv := u64(0)
 	if v < 0 {
 		append_byte(mut buf, `-`, max_bytes)!
-		v = -v
+		uv = u64(-(v + 1)) + 1
+	} else {
+		uv = u64(v)
 	}
-	if v == 0 {
+	if uv == 0 {
 		append_byte(mut buf, `0`, max_bytes)!
 		return
 	}
 	mut tmp := [24]u8{}
 	mut n := 0
-	for v > 0 {
-		tmp[n] = u8(`0` + (v % 10))
+	for uv > 0 {
+		tmp[n] = u8(`0` + (uv % 10))
 		n++
-		v /= 10
+		uv /= 10
 	}
-	if n > max_bytes - buf.len {
-		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'output exceeds max_output_bytes')
-	}
+	ensure_qasm_cap(mut buf, n, max_bytes)!
 	for i := n - 1; i >= 0; i-- {
 		buf << tmp[i]
 	}
@@ -532,7 +618,12 @@ pub fn write_qasm_into(c &quantum.Circuit, profile FormatProfile, mut dst []u8, 
 		return errors.new_literal(err_invalid_config, .invalid_input, 'profile must be openqasm_2 or openqasm_3')
 	}
 	limits.validate()!
-	mut staged := []u8{cap: limits.max_output_bytes}
+	init_cap := if limits.max_output_bytes < initial_qasm_buf_cap {
+		limits.max_output_bytes
+	} else {
+		initial_qasm_buf_cap
+	}
+	mut staged := []u8{cap: init_cap}
 	unsafe {
 		staged.flags.set(.noslices)
 	}
@@ -555,7 +646,12 @@ pub fn to_qasm(c &quantum.Circuit, profile FormatProfile, limits IoLimits) !stri
 		return errors.new_literal(err_invalid_config, .invalid_input, 'profile must be openqasm_2 or openqasm_3')
 	}
 	limits.validate()!
-	mut staged := []u8{cap: limits.max_output_bytes}
+	init_cap := if limits.max_output_bytes < initial_qasm_buf_cap {
+		limits.max_output_bytes
+	} else {
+		initial_qasm_buf_cap
+	}
+	mut staged := []u8{cap: init_cap}
 	unsafe {
 		staged.flags.set(.noslices)
 	}
@@ -962,10 +1058,57 @@ fn (mut p QasmParser) parse_primary(depth int) !f64 {
 	return p.fail_at(.syntax_invalid, err_syntax_invalid, .invalid_input, sl, sc, 'invalid token in angle expression')
 }
 
+fn (p &QasmParser) is_reserved_reg_name(start int, len int) bool {
+	if p.span_eq(start, len, 'OPENQASM') || p.span_eq(start, len, 'include')
+		|| p.span_eq(start, len, 'qreg') || p.span_eq(start, len, 'creg')
+		|| p.span_eq(start, len, 'gate') || p.span_eq(start, len, 'barrier')
+		|| p.span_eq(start, len, 'reset') || p.span_eq(start, len, 'measure')
+		|| p.span_eq(start, len, 'if') || p.span_eq(start, len, 'pi') {
+		return true
+	}
+	if p.profile == .openqasm_2 {
+		return p.span_eq(start, len, 'opaque') || p.span_eq(start, len, 'sin')
+			|| p.span_eq(start, len, 'cos') || p.span_eq(start, len, 'tan')
+			|| p.span_eq(start, len, 'exp') || p.span_eq(start, len, 'ln')
+			|| p.span_eq(start, len, 'sqrt')
+	}
+	if p.profile == .openqasm_3 {
+		return p.span_eq(start, len, 'defcalgrammar') || p.span_eq(start, len, 'def')
+			|| p.span_eq(start, len, 'cal') || p.span_eq(start, len, 'defcal')
+			|| p.span_eq(start, len, 'extern') || p.span_eq(start, len, 'box')
+			|| p.span_eq(start, len, 'let') || p.span_eq(start, len, 'break')
+			|| p.span_eq(start, len, 'continue') || p.span_eq(start, len, 'else')
+			|| p.span_eq(start, len, 'end') || p.span_eq(start, len, 'return')
+			|| p.span_eq(start, len, 'for') || p.span_eq(start, len, 'while')
+			|| p.span_eq(start, len, 'in') || p.span_eq(start, len, 'input')
+			|| p.span_eq(start, len, 'output') || p.span_eq(start, len, 'const')
+			|| p.span_eq(start, len, 'readonly') || p.span_eq(start, len, 'mutable')
+			|| p.span_eq(start, len, 'qubit') || p.span_eq(start, len, 'bool')
+			|| p.span_eq(start, len, 'bit') || p.span_eq(start, len, 'int')
+			|| p.span_eq(start, len, 'uint') || p.span_eq(start, len, 'float')
+			|| p.span_eq(start, len, 'angle') || p.span_eq(start, len, 'complex')
+			|| p.span_eq(start, len, 'array') || p.span_eq(start, len, 'void')
+			|| p.span_eq(start, len, 'duration') || p.span_eq(start, len, 'stretch')
+			|| p.span_eq(start, len, 'gphase') || p.span_eq(start, len, 'inv')
+			|| p.span_eq(start, len, 'pow') || p.span_eq(start, len, 'ctrl')
+			|| p.span_eq(start, len, 'negctrl') || p.span_eq(start, len, 'durationof')
+			|| p.span_eq(start, len, 'delay') || p.span_eq(start, len, 'im')
+			|| p.span_eq(start, len, 'true') || p.span_eq(start, len, 'false')
+			|| p.span_eq(start, len, 'tau') || p.span_eq(start, len, 'euler')
+			|| p.span_eq(start, len, 'pragma')
+	}
+	return false
+}
+
 fn (mut p QasmParser) add_reg(name_start int, name_len int, is_quantum bool, size int, line int, col int) ! {
 	if name_len <= 0 || name_len > quantum.max_register_name_bytes {
 		return p.fail_at(.semantic_invalid, err_semantic_invalid, .invalid_input, line,
 			col, 'invalid register name length')
+	}
+	b0 := p.src[name_start]
+	if b0 < `a` || b0 > `z` || p.is_reserved_reg_name(name_start, name_len) {
+		return p.fail_at(.semantic_invalid, err_semantic_invalid, .invalid_input, line,
+			col, 'invalid register name')
 	}
 	if size <= 0 {
 		return p.fail_at(.semantic_invalid, err_semantic_invalid, .invalid_input, line,
@@ -1140,9 +1283,16 @@ fn (mut p QasmParser) parse_statement() ! {
 		return
 	}
 	if p.span_eq(start, len, 'if') || p.span_eq(start, len, 'for') || p.span_eq(start, len, 'while')
-		|| p.span_eq(start, len, 'switch') || p.span_eq(start, len, 'else') {
+		|| p.span_eq(start, len, 'else') {
 		return p.fail_at(.unsupported_control_flow, err_unsupported_feature, .unsupported,
 			sl, sc, 'control flow is not supported')
+	}
+	if p.span_eq(start, len, 'switch') {
+		p.skip_ws_and_comments()!
+		if p.eof() || p.peek() != `[` {
+			return p.fail_at(.unsupported_control_flow, err_unsupported_feature, .unsupported,
+				sl, sc, 'control flow is not supported')
+		}
 	}
 	if p.span_eq(start, len, 'gate') {
 		return p.fail_at(.unsupported_gate, err_unsupported_feature, .unsupported, sl,
@@ -1446,6 +1596,10 @@ fn build_circuit_from_parsed(src string, regs []ParsedReg, ops []quantum.Operati
 	return circ
 }
 
+fn is_forbidden_control_byte(b u8) bool {
+	return (b < 0x20 && b != `\t` && b != `\r` && b != `\n`) || b == 0x7f
+}
+
 fn check_qasm_preconditions(src string, profile FormatProfile, limits IoLimits) ! {
 	if profile != .openqasm_2 && profile != .openqasm_3 {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'profile must be openqasm_2 or openqasm_3')
@@ -1456,7 +1610,14 @@ fn check_qasm_preconditions(src string, profile FormatProfile, limits IoLimits) 
 	}
 	mut lines := 1
 	for i in 0 .. src.len {
-		if src[i] == `\n` {
+		b := src[i]
+		if is_forbidden_control_byte(b) {
+			return errors.new_literal(err_syntax_invalid, .invalid_input, 'control byte not allowed in OpenQASM input')
+		}
+		if b == `\r` && (i + 1 >= src.len || src[i + 1] != `\n`) {
+			return errors.new_literal(err_syntax_invalid, .invalid_input, 'bare carriage return not allowed in OpenQASM input')
+		}
+		if b == `\n` {
 			lines++
 			if lines > limits.max_lines {
 				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'input exceeds max_lines')
@@ -1499,13 +1660,26 @@ pub fn diagnose_qasm(src string, profile FormatProfile, limits IoLimits) !Diagno
 		return new_diag(.error, .limit_exceeded, 1, 1, err_limit_exceeded, 'input exceeds max_input_bytes')
 	}
 	mut lines := 1
+	mut col := 1
 	for i in 0 .. src.len {
-		if src[i] == `\n` {
+		b := src[i]
+		if is_forbidden_control_byte(b) {
+			return new_diag(.error, .syntax_invalid, lines, col, err_syntax_invalid,
+				'control byte not allowed in OpenQASM input')
+		}
+		if b == `\r` && (i + 1 >= src.len || src[i + 1] != `\n`) {
+			return new_diag(.error, .syntax_invalid, lines, col, err_syntax_invalid,
+				'bare carriage return not allowed in OpenQASM input')
+		}
+		if b == `\n` {
 			lines++
+			col = 1
 			if lines > limits.max_lines {
 				return new_diag(.error, .limit_exceeded, lines, 1, err_limit_exceeded,
 					'input exceeds max_lines')
 			}
+		} else {
+			col++
 		}
 	}
 	mut parser := new_qasm_parser(src, profile, limits)
@@ -1552,8 +1726,24 @@ fn map_json_err(err IError) IError {
 // as deterministic JSON into dst via codec.json. Error-atomic on dst overflow.
 pub fn write_qir_manifest_json_into(c &quantum.Circuit, profile QirProfile, mut dst []u8, limits IoLimits) !int {
 	limits.validate()!
+	profile.validate()!
+	if !c.is_valid() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'circuit is uninitialized')
+	}
+	c.validate()!
+	if c.num_qubits() > limits.circuit_limits.max_qubits
+		|| c.num_cbits() > limits.circuit_limits.max_cbits
+		|| c.op_count() > limits.circuit_limits.max_ops
+		|| c.register_count() > limits.circuit_limits.max_registers {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'circuit exceeds IoLimits.circuit_limits')
+	}
 	rep := profile.check_circuit(c)!
-	mut staged := []u8{len: limits.max_output_bytes}
+	staged_len := if limits.max_output_bytes < max_qir_manifest_staged_bytes {
+		limits.max_output_bytes
+	} else {
+		max_qir_manifest_staged_bytes
+	}
+	mut staged := []u8{len: staged_len}
 	unsafe {
 		staged.flags.set(.noslices)
 	}
@@ -1561,7 +1751,7 @@ pub fn write_qir_manifest_json_into(c &quantum.Circuit, profile QirProfile, mut 
 		unsafe { staged.free() }
 	}
 	jlim := json.JsonLimits{
-		max_bytes:        u64(limits.max_output_bytes)
+		max_bytes:        u64(staged_len)
 		max_depth:        8
 		max_tokens:       64
 		max_string_bytes: 256

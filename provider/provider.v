@@ -42,6 +42,8 @@ pub const max_result_outcomes = 65536
 // max_id_bytes caps JobId/idempotency_key string lengths.
 pub const max_id_bytes = 256
 
+const initial_tracked_jobs_cap = 64
+
 // has_builtin_remote_transport reports whether provider opens network sockets directly.
 // Always false: Backend validates and forwards endpoint, TLS/HTTP policy, and isolated
 // credentials via ProviderCallEnv; wire-level enforcement is the adapter's responsibility.
@@ -1050,7 +1052,12 @@ pub fn new_backend(cfg BackendConfig, api_token []u8, max_token_bytes int) !Back
 			free_str(prov_name)
 		}
 	}
-	mut jobs := []TrackedJob{cap: cfg.max_tracked_jobs}
+	init_jobs_cap := if cfg.max_tracked_jobs < initial_tracked_jobs_cap {
+		cfg.max_tracked_jobs
+	} else {
+		initial_tracked_jobs_cap
+	}
+	mut jobs := []TrackedJob{cap: init_jobs_cap}
 	unsafe {
 		jobs.flags.set(.noslices)
 	}
@@ -1113,6 +1120,38 @@ fn (b &Backend) find_job_index(id &JobId) int {
 		}
 	}
 	return -1
+}
+
+fn (mut b Backend) append_tracked_job(job TrackedJob) {
+	if b.jobs.len < b.jobs.cap {
+		b.jobs << job
+		return
+	}
+	mut new_cap := if b.jobs.cap == 0 {
+		initial_tracked_jobs_cap
+	} else if b.jobs.cap > b.max_jobs / 2 {
+		b.max_jobs
+	} else {
+		b.jobs.cap * 2
+	}
+	if new_cap > b.max_jobs {
+		new_cap = b.max_jobs
+	}
+	if new_cap <= b.jobs.len {
+		new_cap = b.jobs.len + 1
+	}
+	mut next_jobs := []TrackedJob{cap: new_cap}
+	unsafe {
+		next_jobs.flags.set(.noslices)
+	}
+	for i in 0 .. b.jobs.len {
+		next_jobs << b.jobs[i]
+	}
+	next_jobs << job
+	unsafe {
+		b.jobs.free()
+		b.jobs = next_jobs
+	}
 }
 
 fn (mut b Backend) remove_job_at(idx int) {
@@ -1218,19 +1257,27 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 	if est_cost > 0 {
 		cost_ok := b.cost_quota.try_acquire(est_cost) or {
 			errors.destroy_error(err)
-			b.shot_quota.release(u64(opts.shots)) or {}
+			b.shot_quota.release(u64(opts.shots)) or { errors.destroy_error(err) }
 			return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'cost quota acquire failed')
 		}
 		if !cost_ok {
-			b.shot_quota.release(u64(opts.shots)) or {}
+			b.shot_quota.release(u64(opts.shots)) or { errors.destroy_error(err) }
 			return errors.new_literal(err_budget_exceeded, .limit_exceeded, 'cost budget exceeded')
 		}
+	}
+
+	b.check_ctx(&ctx) or {
+		b.shot_quota.release(u64(opts.shots)) or { errors.destroy_error(err) }
+		if est_cost > 0 {
+			b.cost_quota.release(est_cost) or { errors.destroy_error(err) }
+		}
+		return err
 	}
 
 	mut reply := b.prov.submit_fn(b.prov.self, mut ctx, b.call_env(), qasm, opts.shots,
 		opts.idempotency_key) or {
 		errors.destroy_error(err)
-		b.jobs << TrackedJob{
+		b.append_tracked_job(TrackedJob{
 			idempotency_key: clone_str(opts.idempotency_key)
 			format:          opts.format
 			qasm_payload:    clone_str(qasm)
@@ -1240,7 +1287,7 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 			reserved_cost:   est_cost
 			job_id:          JobId{}
 			last_state:      .outcome_unknown
-		}
+		})
 		return errors.new_literal(err_submission_outcome_unknown, .unavailable, 'submission outcome unknown after provider error')
 	}
 	defer {
@@ -1248,7 +1295,7 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 	}
 
 	if !reply.is_valid() || reply.disp == .outcome_unknown {
-		b.jobs << TrackedJob{
+		b.append_tracked_job(TrackedJob{
 			idempotency_key: clone_str(opts.idempotency_key)
 			format:          opts.format
 			qasm_payload:    clone_str(qasm)
@@ -1258,14 +1305,14 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 			reserved_cost:   est_cost
 			job_id:          JobId{}
 			last_state:      .outcome_unknown
-		}
+		})
 		return errors.new_literal(err_submission_outcome_unknown, .unavailable, 'submission outcome unknown')
 	}
 
 	if reply.disp == .rejected_not_executed {
-		b.shot_quota.release(u64(opts.shots)) or {}
+		b.shot_quota.release(u64(opts.shots)) or { errors.destroy_error(err) }
 		if est_cost > 0 {
-			b.cost_quota.release(est_cost) or {}
+			b.cost_quota.release(est_cost) or { errors.destroy_error(err) }
 		}
 		return errors.new_literal(err_provider_failed, .unavailable, 'provider rejected submission')
 	}
@@ -1279,7 +1326,7 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 	}
 	if !reply.jid.is_valid() || reply.jid.prov_id != b.caps.p_name
 		|| reply.jid.idem_key != opts.idempotency_key || duplicate_raw_id {
-		b.jobs << TrackedJob{
+		b.append_tracked_job(TrackedJob{
 			idempotency_key: clone_str(opts.idempotency_key)
 			format:          opts.format
 			qasm_payload:    clone_str(qasm)
@@ -1289,7 +1336,7 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 			reserved_cost:   est_cost
 			job_id:          JobId{}
 			last_state:      .outcome_unknown
-		}
+		})
 		return errors.new_literal(err_submission_outcome_unknown, .unavailable, 'accepted reply job_id binding invalid')
 	}
 
@@ -1302,7 +1349,7 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 	}
 	mut jid_ret := jid_stored.clone()!
 	jid_ok = true
-	b.jobs << TrackedJob{
+	b.append_tracked_job(TrackedJob{
 		idempotency_key: clone_str(opts.idempotency_key)
 		format:          opts.format
 		qasm_payload:    clone_str(qasm)
@@ -1312,7 +1359,7 @@ pub fn (mut b Backend) submit(mut ctx bctx.Context, compiled &quantum.Circuit, o
 		reserved_cost:   est_cost
 		job_id:          jid_stored
 		last_state:      .queued
-	}
+	})
 	return jid_ret
 }
 
@@ -1328,9 +1375,9 @@ pub fn (mut b Backend) release_confirmed_rejected(idempotency_key string) ! {
 	for i in 0 .. b.jobs.len {
 		if b.jobs[i].idempotency_key == idempotency_key
 			&& b.jobs[i].last_state == .outcome_unknown {
-			b.shot_quota.release(u64(b.jobs[i].shots)) or {}
+			b.shot_quota.release(u64(b.jobs[i].shots)) or { errors.destroy_error(err) }
 			if b.jobs[i].reserved_cost > 0 {
-				b.cost_quota.release(b.jobs[i].reserved_cost) or {}
+				b.cost_quota.release(b.jobs[i].reserved_cost) or { errors.destroy_error(err) }
 			}
 			b.remove_job_at(i)
 			return

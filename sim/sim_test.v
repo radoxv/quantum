@@ -1711,3 +1711,279 @@ fn test_alias_table_validation_atomicity_and_lifecycle() {
 	// cbit 1 is always 1 (after reset + x), so outcomes are 2 (10b) or 3 (11b).
 	assert ms_fmid.count_of(2) + ms_fmid.count_of(3) == 32
 }
+
+fn test_hardening_density_measure_subnormal_no_nan_corruption() {
+	// BUG-9: Subnormal p_out = 1e-320 causes 1.0 / p_out == +Inf, turning zero off-diagonals
+	// into 0.0 * +Inf = NaN unless inv_p finiteness is verified before mutating dm.entries.
+	lim := default_test_limits()
+	mut dm := new_density_matrix(1, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		dm.destroy()
+	}
+	dm.entries[0] = quantum.Complex{
+		re: 1e-320
+		im: 0.0
+	}
+	dm.entries[1] = quantum.complex_zero()
+	dm.entries[2] = quantum.complex_zero()
+	dm.entries[3] = quantum.complex_zero()
+
+	mut rng := random.seeded(random.seed_from_u64(1), .xoshiro256ss_v1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := dm.measure_z_projective(0, mut rng) {
+		assert false, 'subnormal outcome probability with non-finite 1/p_out must fail closed'
+	} else {
+		expect_err_code(err, err_norm_violation)
+	}
+	for i in 0 .. dm.entries.len {
+		assert dm.entries[i].is_finite()
+	}
+	assert dm.entries[0].re == 1e-320
+
+	// Adv M5a: Materially negative diagonal [-0.25, 1.25] must fail closed atomically.
+	dm.entries[0] = quantum.Complex{
+		re: -0.25
+		im: 0.0
+	}
+	dm.entries[1] = quantum.complex_zero()
+	dm.entries[2] = quantum.complex_zero()
+	dm.entries[3] = quantum.Complex{
+		re: 1.25
+		im: 0.0
+	}
+	if _ := dm.measure_z_projective(0, mut rng) {
+		assert false, 'materially negative diagonal probability must fail closed'
+	} else {
+		expect_err_code(err, err_norm_violation)
+	}
+	assert dm.entries[0].re == -0.25 && dm.entries[3].re == 1.25
+
+	// Adv M5b: Retained entry overflow on scaling (p_out=1e-100, off-diag/entry=1e250) must fail atomically.
+	mut dm2 := new_density_matrix(2, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		dm2.destroy()
+	}
+	for i in 0 .. dm2.entries.len {
+		dm2.entries[i] = quantum.complex_zero()
+	}
+	dm2.entries[0] = quantum.Complex{
+		re: 1e-100
+		im: 0.0
+	}
+	dm2.entries[2] = quantum.Complex{
+		re: 1e250
+		im: 0.0
+	}
+	if _ := dm2.measure_z_projective(0, mut rng) {
+		assert false, 'overflowing scaled entry in retained density block must fail atomically'
+	} else {
+		expect_err_code(err, err_norm_violation)
+	}
+	assert dm2.entries[0].re == 1e-100 && dm2.entries[2].re == 1e250
+
+	// Adv M6 + Rev Round-2 M2: Subnormal squared norm, extreme overflow amplitudes,
+	// normal-total/subnormal-outcome branch, multi-qubit discarded-branch zeroing, and NaN atomicity.
+	mut sv := new_state_vector(1, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		sv.destroy()
+	}
+	sv.amps[0] = quantum.Complex{
+		re: 2e-162
+		im: 0.0
+	}
+	sv.amps[1] = quantum.complex_zero()
+	out := sv.measure_z(0, mut rng) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert out == 0
+	nsq := sv.norm_sq() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(nsq - 1.0) < 1e-12
+
+	// Extreme overflow amplitudes [1e200, 1e200] (total overflows f64) renormalize cleanly via scaled path.
+	mut saw_zero := false
+	mut saw_one := false
+	for trial in 0 .. 16 {
+		sv.amps[0] = quantum.Complex{
+			re: 1e200
+			im: 0.0
+		}
+		sv.amps[1] = quantum.Complex{
+			re: 1e200
+			im: 0.0
+		}
+		mut rng_t := random.seeded(random.seed_from_u64(u64(trial + 10)), .xoshiro256ss_v1) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		o := sv.measure_z(0, mut rng_t) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		if o == 0 {
+			saw_zero = true
+		} else {
+			saw_one = true
+		}
+		n2 := sv.norm_sq() or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		assert math.abs(n2 - 1.0) < 1e-12
+	}
+	assert saw_zero && saw_one
+
+	// Normal total with subnormal selected branch: p0 = 2*(1.5e-154)^2 ~= 4.5e-308 (normal),
+	// p1 = 2*(1e-154)^2 ~= 2.0e-308 < min_normal_prob (subnormal); exercise actual measure_z dispatch on outcome 1.
+	mut sv2 := new_state_vector(2, lim) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		sv2.destroy()
+	}
+	mut hit_subnormal_outcome1 := false
+	for seed_i in 1 .. 33 {
+		sv2.amps[0] = quantum.Complex{
+			re: 1.5e-154
+			im: 0.0
+		}
+		sv2.amps[1] = quantum.Complex{
+			re: 1.0e-154
+			im: 0.0
+		}
+		sv2.amps[2] = quantum.Complex{
+			re: 1.5e-154
+			im: 0.0
+		}
+		sv2.amps[3] = quantum.Complex{
+			re: 1.0e-154
+			im: 0.0
+		}
+		mut rng_sub := random.seeded(random.seed_from_u64(u64(seed_i)), .xoshiro256ss_v1) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		o_sub := sv2.measure_z(0, mut rng_sub) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		if o_sub == 1 {
+			hit_subnormal_outcome1 = true
+			assert sv2.amps[0].re == 0.0 && sv2.amps[2].re == 0.0
+			nsq2 := sv2.norm_sq() or {
+				errors.destroy_error(err)
+				assert false
+				return
+			}
+			assert math.abs(nsq2 - 1.0) < 1e-12
+			break
+		}
+	}
+	assert hit_subnormal_outcome1
+
+	// NaN amplitude in StateVector fails closed atomically without mutating amplitudes.
+	sv.amps[0] = quantum.Complex{
+		re: math.nan()
+		im: 0.0
+	}
+	sv.amps[1] = quantum.Complex{
+		re: 1.0
+		im: 0.0
+	}
+	if _ := sv.measure_z(0, mut rng) {
+		assert false, 'NaN amplitude must fail closed'
+	} else {
+		expect_err_code(err, err_norm_violation)
+	}
+	assert math.is_nan(sv.amps[0].re) && sv.amps[1].re == 1.0
+
+	// Adv Round-2 M3 + Round-3 L2: Diagonal [0.25, 0.75, -5e-13, 0] passes global relative check
+	// (-5e-13 >= -1e-12 * 1.0), but when outcome 0 (p_out=0.25) is drawn, the retained-branch check
+	// (-5e-13 < -1e-12 * 0.25 = -2.5e-13) rejects atomically leaving dm2 untouched.
+	mut hit_retained_neg := false
+	for seed_i in 1 .. 33 {
+		for i in 0 .. dm2.entries.len {
+			dm2.entries[i] = quantum.complex_zero()
+		}
+		dm2.entries[0] = quantum.Complex{
+			re: 0.25
+			im: 0.0
+		}
+		dm2.entries[5] = quantum.Complex{
+			re: 0.75
+			im: 0.0
+		}
+		dm2.entries[10] = quantum.Complex{
+			re: -5e-13
+			im: 0.0
+		}
+		mut rng_d := random.seeded(random.seed_from_u64(u64(seed_i)), .xoshiro256ss_v1) or {
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+		if _ := dm2.measure_z_projective(0, mut rng_d) {
+			// Outcome 1 (p_out = 0.75, retained entries [0.75, 0]) legitimately succeeded.
+			continue
+		} else {
+			expect_err_code(err, err_norm_violation)
+			assert dm2.entries[0].re == 0.25 && dm2.entries[5].re == 0.75
+				&& dm2.entries[10].re == -5e-13
+			hit_retained_neg = true
+			break
+		}
+	}
+	assert hit_retained_neg
+
+	// Negligible negative roundoff on retained diagonal (-1e-16 vs p_out=1.0) clamps to 0.0 on collapse.
+	for i in 0 .. dm2.entries.len {
+		dm2.entries[i] = quantum.complex_zero()
+	}
+	dm2.entries[0] = quantum.Complex{
+		re: 1.0
+		im: 0.0
+	}
+	dm2.entries[10] = quantum.Complex{
+		re: -1e-16
+		im: 0.0
+	}
+	out_dm := dm2.measure_z_projective(0, mut rng) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert out_dm == 0 && dm2.entries[10].re == 0.0
+	tr_dm := dm2.trace() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert math.abs(tr_dm.re - 1.0) < 1e-12
+}

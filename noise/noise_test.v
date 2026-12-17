@@ -433,3 +433,193 @@ fn test_confidence_intervals_and_mitigation() {
 	}
 	assert !nan_ci.is_valid()
 }
+
+fn test_hardening_cptp_frobenius_no_squaring_underflow() {
+	// BUG-7: Off-diagonal violation 1e-170 has true Frobenius norm sqrt(2)*1e-170 >> tol=1e-200,
+	// but squaring (1e-170)^2 underflows to 0.0 unless computed via hypot.
+	bad_k := KrausOp{
+		k00: quantum.complex_one()
+		k01: quantum.Complex{
+			re: 1e-170
+			im: 0.0
+		}
+		k10: quantum.complex_zero()
+		k11: quantum.complex_one()
+	}
+	mut ops := [bad_k]
+	defer {
+		unsafe { ops.free() }
+	}
+	if _ := from_kraus_1q(ops, 1e-200) {
+		assert false, 'non-CPTP channel with 1e-170 violation must fail tol=1e-200'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+
+	// Adv H2: K0 = I, K1 = 1e-10*I has true residual sqrt(2)*1e-20 >> tol=1e-30;
+	// compensated accumulation prevents 1.0 + 1e-20 from rounding away the violation in either order.
+	k_id := kraus_identity(1.0)
+	k_eps := kraus_identity(1e-10)
+	mut ops_fwd := [k_id, k_eps]
+	defer {
+		unsafe { ops_fwd.free() }
+	}
+	if _ := from_kraus_1q(ops_fwd, 1e-30) {
+		assert false, 'non-CPTP [I, 1e-10*I] must fail tol=1e-30'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+	mut ops_rev := [k_eps, k_id]
+	defer {
+		unsafe { ops_rev.free() }
+	}
+	if _ := from_kraus_1q(ops_rev, 1e-30) {
+		assert false, 'non-CPTP [1e-10*I, I] must fail tol=1e-30'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+
+	// Adv Round-2 H1: Exact Shewchuk expansion rejects order-independently across all 6 permutations.
+	// z = 2^-53, a = 1 - z, b = 2^-26 * a => exact residual sqrt(2) * 2^-158 ~= 3.87e-48 >> tol=1e-50.
+	z := math.ldexp(1.0, -53)
+	a := 1.0 - z
+	b := math.ldexp(a, -26)
+	k_zb := KrausOp{
+		k00: quantum.Complex{ re: z, im: b }
+		k01: quantum.complex_zero()
+		k10: quantum.complex_zero()
+		k11: quantum.Complex{ re: z, im: b }
+	}
+	k_zz := KrausOp{
+		k00: quantum.Complex{ re: z, im: z }
+		k01: quantum.complex_zero()
+		k10: quantum.complex_zero()
+		k11: quantum.Complex{ re: z, im: z }
+	}
+	k_a := kraus_identity(a)
+	perms := [
+		[0, 1, 2],
+		[0, 2, 1],
+		[1, 0, 2],
+		[1, 2, 0],
+		[2, 0, 1],
+		[2, 1, 0],
+	]
+	defer {
+		for i in 0 .. perms.len {
+			unsafe { perms[i].free() }
+		}
+		unsafe { perms.free() }
+	}
+	base_k := [k_zb, k_zz, k_a]
+	defer {
+		unsafe { base_k.free() }
+	}
+	mut perm_ops := []KrausOp{len: 3}
+	defer {
+		unsafe { perm_ops.free() }
+	}
+	for p in perms {
+		perm_ops[0] = base_k[p[0]]
+		perm_ops[1] = base_k[p[1]]
+		perm_ops[2] = base_k[p[2]]
+		if _ := from_kraus_1q(perm_ops, 1e-50) {
+			assert false, 'non-CPTP 3-Kraus permutation must fail tol=1e-50'
+		} else {
+			expect_err_code(err, err_non_cptp_channel)
+		}
+	}
+
+	// Adv Round-3 H1: Underflowing individual products a = 2^-538 (a^2 = 2^-1076 -> 0 in f64)
+	// still sum to exact residual sqrt(9/2) * 2^-1074 > tol = 2^-1074.
+	a_tiny := math.ldexp(1.0, -538)
+	tol_min := math.ldexp(1.0, -1074)
+	k_tiny := KrausOp{
+		k00: quantum.Complex{ re: a_tiny, im: a_tiny }
+		k01: quantum.complex_zero()
+		k10: quantum.complex_zero()
+		k11: quantum.Complex{ re: a_tiny, im: a_tiny }
+	}
+	mut ops_tiny := [k_id, k_tiny, k_tiny, k_tiny]
+	defer {
+		unsafe { ops_tiny.free() }
+	}
+	if _ := from_kraus_1q(ops_tiny, tol_min) {
+		assert false, 'underflowing Kraus products summing above tol=2^-1074 must fail'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+
+	// Rev Round-3 L3: Huge Kraus entries (> 1e150) fail closed with err_non_cptp_channel.
+	mut ops_huge := [kraus_identity(1e200)]
+	defer {
+		unsafe { ops_huge.free() }
+	}
+	if _ := from_kraus_1q(ops_huge, 1e-6) {
+		assert false, 'huge Kraus operator must fail CPTP'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+
+	// Adv Round-4 H1: Cross-scale cancellation across 4 Kraus operators K_j = [[0.5, b_j], [0, 0.5]]
+	// with b = [2^-901, -2^-902, -2^-902, 2^-1030]: off-diagonal cancels to 0.5*2^-1030 = 2^-1031 >> tol = 2^-1060.
+	b0 := math.ldexp(1.0, -901)
+	b1 := -math.ldexp(1.0, -902)
+	b3 := math.ldexp(1.0, -1030)
+	half := quantum.Complex{
+		re: 0.5
+		im: 0.0
+	}
+	mut ops_cross := [
+		KrausOp{
+			k00: half
+			k01: quantum.Complex{ re: b0, im: 0.0 }
+			k10: quantum.complex_zero()
+			k11: half
+		},
+		KrausOp{
+			k00: half
+			k01: quantum.Complex{ re: b1, im: 0.0 }
+			k10: quantum.complex_zero()
+			k11: half
+		},
+		KrausOp{
+			k00: half
+			k01: quantum.Complex{ re: b1, im: 0.0 }
+			k10: quantum.complex_zero()
+			k11: half
+		},
+		KrausOp{
+			k00: half
+			k01: quantum.Complex{ re: b3, im: 0.0 }
+			k10: quantum.complex_zero()
+			k11: half
+		},
+	]
+	defer {
+		unsafe { ops_cross.free() }
+	}
+	if _ := from_kraus_1q(ops_cross, math.ldexp(1.0, -1060)) {
+		assert false, 'cross-scale cancellation residual 2^-1031 must fail tol=2^-1060'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+
+	// Rev Round-4 L1: Tight same-exponent boundary pair around residual sqrt(2)*2^-20.
+	k_b := kraus_identity(math.ldexp(1.0, -10))
+	mut ops_bnd := [k_id, k_b]
+	defer {
+		unsafe { ops_bnd.free() }
+	}
+	if _ := from_kraus_1q(ops_bnd, 1.2 * math.ldexp(1.0, -20)) {
+		assert false, 'residual sqrt(2)*2^-20 must fail tol=1.2*2^-20'
+	} else {
+		expect_err_code(err, err_non_cptp_channel)
+	}
+	ch_bnd := from_kraus_1q(ops_bnd, 1.5 * math.ldexp(1.0, -20)) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert ch_bnd.is_valid()
+}

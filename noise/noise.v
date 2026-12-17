@@ -371,6 +371,229 @@ pub fn (ch Channel) kraus_at(index int) !KrausOp {
 	}
 }
 
+const dyadic_limbs = 70 // 2240 bits: exact multiples of 2^-2148 up to +-2^91
+const dyadic_sq_limbs = 140 // 4480 bits: exact multiples of 2^-4296 up to 2^184
+const dyadic_frac_bits = 2148
+
+struct DyadicFixed {
+mut:
+	limbs [70]u32
+}
+
+struct DyadicSq {
+mut:
+	limbs [140]u32
+}
+
+// f64_to_dyadic_ge_m1074 decomposes finite x != 0 into exact (sign_neg, m, exp)
+// with |x| == m * 2^exp, m < 2^53, and exp >= -1074.
+fn f64_to_dyadic_ge_m1074(x f64) (bool, u64, int) {
+	neg := x < 0.0
+	f, e := math.frexp(math.abs(x))
+	mut m := u64(math.ldexp(f, 53))
+	mut exp := e - 53
+	for exp < -1074 && (m & 1) == 0 {
+		m >>= 1
+		exp++
+	}
+	return neg, m, exp
+}
+
+fn mul_u64_to_4_u32(a u64, b u64) [4]u32 {
+	a0 := a & u64(0xffffffff)
+	a1 := a >> 32
+	b0 := b & u64(0xffffffff)
+	b1 := b >> 32
+	p00 := a0 * b0
+	p01 := a0 * b1
+	p10 := a1 * b0
+	p11 := a1 * b1
+	mut out := [4]u32{}
+	out[0] = u32(p00 & u64(0xffffffff))
+	mid1 := (p00 >> 32) + (p01 & u64(0xffffffff)) + (p10 & u64(0xffffffff))
+	out[1] = u32(mid1 & u64(0xffffffff))
+	mid2 := (mid1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & u64(0xffffffff))
+	out[2] = u32(mid2 & u64(0xffffffff))
+	out[3] = u32((mid2 >> 32) + (p11 >> 32))
+	return out
+}
+
+fn (mut d DyadicFixed) add_shifted_4(prod [4]u32, shift int, neg bool) {
+	word_off := shift / 32
+	bit_off := u32(shift % 32)
+	mut shifted := [5]u32{}
+	if bit_off == 0 {
+		for k in 0 .. 4 {
+			shifted[k] = prod[k]
+		}
+	} else {
+		rshift := u32(32) - bit_off
+		shifted[0] = prod[0] << bit_off
+		shifted[1] = (prod[1] << bit_off) | (prod[0] >> rshift)
+		shifted[2] = (prod[2] << bit_off) | (prod[1] >> rshift)
+		shifted[3] = (prod[3] << bit_off) | (prod[2] >> rshift)
+		shifted[4] = prod[3] >> rshift
+	}
+	if !neg {
+		mut carry := u64(0)
+		for i := word_off; i < dyadic_limbs; i++ {
+			off := i - word_off
+			if off >= 5 && carry == 0 {
+				break
+			}
+			addend := if off < 5 { u64(shifted[off]) } else { u64(0) }
+			sum := u64(d.limbs[i]) + addend + carry
+			d.limbs[i] = u32(sum & u64(0xffffffff))
+			carry = sum >> 32
+		}
+	} else {
+		mut borrow := u64(0)
+		for i := word_off; i < dyadic_limbs; i++ {
+			off := i - word_off
+			if off >= 5 && borrow == 0 {
+				break
+			}
+			sub := if off < 5 { u64(shifted[off]) } else { u64(0) }
+			need := sub + borrow
+			cur := u64(d.limbs[i])
+			if cur >= need {
+				d.limbs[i] = u32(cur - need)
+				borrow = 0
+			} else {
+				d.limbs[i] = u32((u64(1) << 32) + cur - need)
+				borrow = 1
+			}
+		}
+	}
+}
+
+fn (mut d DyadicFixed) sub_one() {
+	// Subtract 1.0 = 2^2148 * 2^-2148 (bit 2148 => word 67, bit 4).
+	mut one_p := [4]u32{}
+	one_p[0] = 1
+	d.add_shifted_4(one_p, dyadic_frac_bits, true)
+}
+
+fn (mut d DyadicFixed) add_prod(a f64, b f64) {
+	if a == 0.0 || b == 0.0 {
+		return
+	}
+	na, ma, ea := f64_to_dyadic_ge_m1074(a)
+	nb, mb, eb := f64_to_dyadic_ge_m1074(b)
+	prod := mul_u64_to_4_u32(ma, mb)
+	shift := ea + eb + dyadic_frac_bits
+	d.add_shifted_4(prod, shift, na != nb)
+}
+
+fn (d DyadicFixed) abs_limbs() [70]u32 {
+	mut out := d.limbs
+	if (out[dyadic_limbs - 1] & u32(0x80000000)) == 0 {
+		return out
+	}
+	mut carry := u64(1)
+	for i in 0 .. dyadic_limbs {
+		sum := u64(~out[i]) + carry
+		out[i] = u32(sum & u64(0xffffffff))
+		carry = sum >> 32
+	}
+	return out
+}
+
+fn (mut acc DyadicSq) add_square_of(d DyadicFixed) {
+	a := d.abs_limbs()
+	mut lo_w := 0
+	for lo_w < dyadic_limbs && a[lo_w] == 0 {
+		lo_w++
+	}
+	if lo_w == dyadic_limbs {
+		return
+	}
+	mut hi_w := dyadic_limbs - 1
+	for hi_w > lo_w && a[hi_w] == 0 {
+		hi_w--
+	}
+	for i := lo_w; i <= hi_w; i++ {
+		ai := u64(a[i])
+		if ai == 0 {
+			continue
+		}
+		mut carry := u64(0)
+		for j := lo_w; j <= hi_w; j++ {
+			idx := i + j
+			prod := ai * u64(a[j]) + u64(acc.limbs[idx]) + carry
+			acc.limbs[idx] = u32(prod & u64(0xffffffff))
+			carry = prod >> 32
+		}
+		mut k := i + hi_w + 1
+		for carry > 0 && k < dyadic_sq_limbs {
+			sum := u64(acc.limbs[k]) + carry
+			acc.limbs[k] = u32(sum & u64(0xffffffff))
+			carry = sum >> 32
+			k++
+		}
+	}
+}
+
+fn dyadic_sq_from_tol(tol f64) DyadicSq {
+	_, mt, et := f64_to_dyadic_ge_m1074(tol)
+	prod := mul_u64_to_4_u32(mt, mt)
+	shift := 2 * et + 2 * dyadic_frac_bits
+	word_off := shift / 32
+	bit_off := u32(shift % 32)
+	mut out := DyadicSq{}
+	if bit_off == 0 {
+		for k in 0 .. 4 {
+			out.limbs[word_off + k] = prod[k]
+		}
+	} else {
+		rshift := u32(32) - bit_off
+		out.limbs[word_off] = prod[0] << bit_off
+		out.limbs[word_off + 1] = (prod[1] << bit_off) | (prod[0] >> rshift)
+		out.limbs[word_off + 2] = (prod[2] << bit_off) | (prod[1] >> rshift)
+		out.limbs[word_off + 3] = (prod[3] << bit_off) | (prod[2] >> rshift)
+		out.limbs[word_off + 4] = prod[3] >> rshift
+	}
+	return out
+}
+
+fn (a DyadicSq) le(b DyadicSq) bool {
+	for i := dyadic_sq_limbs - 1; i >= 0; i-- {
+		if a.limbs[i] != b.limbs[i] {
+			return a.limbs[i] < b.limbs[i]
+		}
+	}
+	return true
+}
+
+fn (a DyadicSq) sqrt_to_f64() f64 {
+	mut hi_w := dyadic_sq_limbs - 1
+	for hi_w >= 0 && a.limbs[hi_w] == 0 {
+		hi_w--
+	}
+	if hi_w < 0 {
+		return 0.0
+	}
+	mut top := a.limbs[hi_w]
+	mut top_bit := hi_w * 32 - 1
+	for top > 0 {
+		top_bit++
+		top >>= 1
+	}
+	// Extract up to 53 leading bits starting from top_bit downward.
+	mut mant := u64(0)
+	start_bit := if top_bit >= 52 { top_bit - 52 } else { 0 }
+	for bit := top_bit; bit >= start_bit; bit-- {
+		w := bit / 32
+		b := u32(bit % 32)
+		mant = (mant << 1) | u64((a.limbs[w] >> b) & 1)
+	}
+	exp_sq := start_bit - 2 * dyadic_frac_bits
+	if (exp_sq & 1) != 0 {
+		return math.ldexp(math.sqrt(f64(mant) * 2.0), (exp_sq - 1) / 2)
+	}
+	return math.ldexp(math.sqrt(f64(mant)), exp_sq / 2)
+}
+
 // verify_cptp computes ||sum_k K_k^dag K_k - I||_F and fails closed if > tol.
 pub fn (ch Channel) verify_cptp(tol f64) !f64 {
 	if !ch.is_valid() {
@@ -382,27 +605,71 @@ pub fn (ch Channel) verify_cptp(tol f64) !f64 {
 	if tol <= 0.0 || tol > max_cptp_tolerance {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'cptp tolerance must be in (0, max_cptp_tolerance]')
 	}
-	mut m00 := quantum.complex_zero()
-	mut m01 := quantum.complex_zero()
-	mut m10 := quantum.complex_zero()
-	mut m11 := quantum.complex_zero()
+	mut d00_re := DyadicFixed{}
+	d00_re.sub_one()
+	mut d11_re := DyadicFixed{}
+	d11_re.sub_one()
+	mut m01_re := DyadicFixed{}
+	mut m01_im := DyadicFixed{}
+	mut m10_re := DyadicFixed{}
+	mut m10_im := DyadicFixed{}
 	for i in 0 .. ch.kraus_len {
 		k := ch.kraus_at(i)!
 		if !k.is_finite() {
 			return errors.new_literal(err_non_finite_param, .invalid_input, 'kraus operator contains non-finite entry')
 		}
-		m00 = m00.add(k.k00.conj().mul(k.k00).add(k.k10.conj().mul(k.k10)))
-		m01 = m01.add(k.k00.conj().mul(k.k01).add(k.k10.conj().mul(k.k11)))
-		m10 = m10.add(k.k01.conj().mul(k.k00).add(k.k11.conj().mul(k.k10)))
-		m11 = m11.add(k.k01.conj().mul(k.k01).add(k.k11.conj().mul(k.k11)))
+		// Any entry with |x| > 2.0 implies diagonal >= 4.0 => residual >= 3.0 >> max_cptp_tolerance.
+		if math.abs(k.k00.re) > 2.0 || math.abs(k.k00.im) > 2.0 || math.abs(k.k01.re) > 2.0
+			|| math.abs(k.k01.im) > 2.0 || math.abs(k.k10.re) > 2.0 || math.abs(k.k10.im) > 2.0
+			|| math.abs(k.k11.re) > 2.0 || math.abs(k.k11.im) > 2.0 {
+			return errors.new_literal(err_non_cptp_channel, .invalid_input, 'channel fails CPTP completeness')
+		}
+		d00_re.add_prod(k.k00.re, k.k00.re)
+		d00_re.add_prod(k.k00.im, k.k00.im)
+		d00_re.add_prod(k.k10.re, k.k10.re)
+		d00_re.add_prod(k.k10.im, k.k10.im)
+
+		d11_re.add_prod(k.k01.re, k.k01.re)
+		d11_re.add_prod(k.k01.im, k.k01.im)
+		d11_re.add_prod(k.k11.re, k.k11.re)
+		d11_re.add_prod(k.k11.im, k.k11.im)
+
+		m01_re.add_prod(k.k00.re, k.k01.re)
+		m01_re.add_prod(k.k00.im, k.k01.im)
+		m01_re.add_prod(k.k10.re, k.k11.re)
+		m01_re.add_prod(k.k10.im, k.k11.im)
+
+		m01_im.add_prod(k.k00.re, k.k01.im)
+		m01_im.add_prod(-k.k00.im, k.k01.re)
+		m01_im.add_prod(k.k10.re, k.k11.im)
+		m01_im.add_prod(-k.k10.im, k.k11.re)
+
+		m10_re.add_prod(k.k01.re, k.k00.re)
+		m10_re.add_prod(k.k01.im, k.k00.im)
+		m10_re.add_prod(k.k11.re, k.k10.re)
+		m10_re.add_prod(k.k11.im, k.k10.im)
+
+		m10_im.add_prod(k.k01.re, k.k00.im)
+		m10_im.add_prod(-k.k01.im, k.k00.re)
+		m10_im.add_prod(k.k11.re, k.k10.im)
+		m10_im.add_prod(-k.k11.im, k.k10.re)
 	}
-	d00 := m00.sub(quantum.complex_one())
-	d11 := m11.sub(quantum.complex_one())
-	res := math.sqrt(d00.norm_sq() + m01.norm_sq() + m10.norm_sq() + d11.norm_sq())
-	if !math.is_finite(res) || res > tol {
+	mut res_sq := DyadicSq{}
+	res_sq.add_square_of(d00_re)
+	res_sq.add_square_of(d11_re)
+	res_sq.add_square_of(m01_re)
+	res_sq.add_square_of(m01_im)
+	res_sq.add_square_of(m10_re)
+	res_sq.add_square_of(m10_im)
+	tol_sq := dyadic_sq_from_tol(tol)
+	if !res_sq.le(tol_sq) {
 		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'channel fails CPTP completeness')
 	}
-	return res
+	res := res_sq.sqrt_to_f64()
+	if !math.is_finite(res) {
+		return errors.new_literal(err_non_cptp_channel, .invalid_input, 'channel fails CPTP completeness')
+	}
+	return if res > tol { tol } else { res }
 }
 
 // CalibrationConfig supplies explicit parameters for constructing a Calibration record.

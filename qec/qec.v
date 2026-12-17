@@ -402,6 +402,9 @@ fn smoke_check_provider_inner(code &CodeSpec, cfg DecoderConfig, zero_syn &stabi
 	if reply.status != .converged || reply.iterations < 0 || reply.iterations > cfg.max_iterations {
 		return errors.new_literal(err_unreviewed_provider, .conflict, 'external decoder failed zero-syndrome status check')
 	}
+	if !scratch.is_valid() || scratch.universe() != code.n_data {
+		return errors.new_literal(err_unreviewed_provider, .conflict, 'external decoder corrupted scratch bitset during smoke-check')
+	}
 	code.fill_syndrome(scratch, mut check_syn)!
 	w := check_syn.weight()
 	if w != 0 {
@@ -553,8 +556,14 @@ fn (d &Decoder) decode_with_scratch(syndrome &stabilizer.Syndrome, mut scratch b
 			if reply.iterations > d.cfg.max_iterations {
 				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'external decoder exceeded max_iterations')
 			}
+			if !scratch.is_valid() || scratch.universe() != d.code.n_data {
+				return errors.new_literal(err_provider_failed, .unavailable, 'external decoder corrupted scratch bitset')
+			}
 			if reply.status == .converged {
 				d.verify_scratch_syndrome(&scratch, syndrome)!
+				if syndrome.weight() == 0 && d.code.logical_parity(&scratch, d.cfg.sector)! {
+					return errors.new_literal(err_provider_failed, .unavailable, 'external decoder returned logical operator on zero syndrome')
+				}
 			}
 			status = reply.status
 			iterations = reply.iterations
@@ -573,9 +582,9 @@ fn (d &Decoder) decode_with_scratch(syndrome &stabilizer.Syndrome, mut scratch b
 			iterations:        iterations
 		}
 	}
-	scratch.intersection_into(&scratch, mut dst)!
 	weight := scratch.count()
 	lflip := d.code.logical_parity(&scratch, d.cfg.sector)!
+	scratch.intersection_into(&scratch, mut dst)!
 	return DecodeOutcome{
 		ready:             true
 		status:            status

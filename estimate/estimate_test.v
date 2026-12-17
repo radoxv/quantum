@@ -549,3 +549,259 @@ fn test_nominal_surface_code_exact_distance_and_qubits() {
 	assert est.physical_qubits.low <= est.physical_qubits.nominal
 		&& est.physical_qubits.nominal <= est.physical_qubits.high
 }
+
+fn test_hardening_eval_underflow_and_budget_ratio_overflow() {
+	mut a := default_test_assumptions()
+	defer {
+		a.destroy()
+	}
+
+	// BUG-8a: math.pow(1e-8, 41) = 1e-328 underflows to 0.0 while coeff = 1e6*d*1e300 is finite;
+	// true error at d=81 is 8.1e-21 >> 1e-100, requiring d >= 103.
+	logical_uf := LogicalResources{
+		logical_qubits: 1000
+		total_depth:    1000
+	}
+	budget_uf := ErrorBudget{
+		total:     1e-90
+		logical:   1e-100
+		t_states:  1e-100
+		rotations: 1e-100
+	}
+	model_uf := PhysicalModel{
+		scheme:                     .surface_code_planar
+		physical_error_rate:        1e-10
+		threshold_error_rate:       0.01
+		cycle_time_ns:              1000
+		prefactor:                  1e300
+		magic_state_factory_qubits: 100
+		magic_state_factory_cycles: 10
+	}
+	mut est_uf := estimate_resources(logical_uf, budget_uf, model_uf, &a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		est_uf.destroy()
+	}
+	assert est_uf.code_distance == 103
+
+	// Adv H1: Nonzero subnormal pow (p=1.3e-162, p_th=0.5 => (2.6e-162)^2 rounds down ~30%);
+	// true d=3 error is 2.028e-23 > budget 1.7e-23, so d=5 is required.
+	mut est_sub := estimate_resources(LogicalResources{
+		logical_qubits: 1
+		total_depth:    1
+	}, ErrorBudget{
+		total:     1e-20
+		logical:   1.7e-23
+		t_states:  1e-24
+		rotations: 1e-24
+	}, PhysicalModel{
+		scheme:                     .surface_code_planar
+		physical_error_rate:        1.3e-162
+		threshold_error_rate:       0.5
+		cycle_time_ns:              1000
+		prefactor:                  1e300
+		magic_state_factory_qubits: 100
+		magic_state_factory_cycles: 10
+	}, &a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		est_sub.destroy()
+	}
+	assert est_sub.code_distance == 5
+
+	// BUG-8b + Rev M2: Pin exact total_t_states == 3_100_000_000 and exact 262 factory rounds.
+	logical_rot := LogicalResources{
+		logical_qubits: 4
+		rotation_count: 1_000_000
+		total_depth:    1000
+	}
+	budget_rot := ErrorBudget{
+		total:     1e-5
+		logical:   1e-6
+		t_states:  1e-305
+		rotations: 1e-305
+	}
+	model_rot := default_test_model(.surface_code_planar)
+	mut est_rot := estimate_resources(logical_rot, budget_rot, model_rot, &a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		est_rot.destroy()
+	}
+	assert est_rot.is_valid()
+	assert est_rot.total_t_states == 3_100_000_000
+	expected_data := math.ceil(f64(est_rot.logical_qubits) * f64(est_rot.physical_qubits_per_logical) * a.routing_overhead_factor())
+	expected_factory := f64(u64(262) * model_rot.magic_state_factory_qubits)
+	assert math.abs(est_rot.physical_qubits.nominal - (expected_data + expected_factory)) < 1e-9
+
+	// Adv M4 + Round-2 M2: Exact boundary check for factory_rounds including 64-bit u64 count > 2^53.
+	b_exact := math.ldexp(1.0, -1024)
+	b_below := math.nextafter(b_exact, 0.0)
+	assert exact_factory_rounds(1, b_exact) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == 256
+	assert exact_factory_rounds(1, b_below) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == 257
+	assert exact_factory_rounds(u64(1) << 53, 0.125) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == 14
+	assert exact_factory_rounds((u64(1) << 53) + 1, 0.125) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == 15
+
+	// Adv Round-2 M1: Exact rotation synthesis ceiling when budget = nextafter(1/16, 0).
+	rot_b_exact := 1.0 / 16.0
+	rot_b_below := math.nextafter(rot_b_exact, 0.0)
+	assert exact_per_rot_t_states(1, rot_b_exact, 3.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == 12
+	assert exact_per_rot_t_states(1, rot_b_below, 3.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == 13
+
+	// Adv Round-2 H2: Strict monotonicity across the 2^-512 subnormal-power boundary
+	// (no direct/log switching discontinuity).
+	p_hi := math.ldexp(1.0, -512)
+	p_lo := math.nextafter(p_hi, 0.0)
+	b_mono := 3.0 * math.ldexp(1.0, -1022)
+	mono_logical := LogicalResources{
+		logical_qubits: 1
+		total_depth:    1
+	}
+	mono_budget := ErrorBudget{
+		total:     1e-10
+		logical:   b_mono
+		t_states:  1e-20
+		rotations: 1e-20
+	}
+	m_hi := PhysicalModel{
+		scheme:                     .surface_code_planar
+		physical_error_rate:        p_hi
+		threshold_error_rate:       0.5
+		cycle_time_ns:              1000
+		prefactor:                  1.0
+		magic_state_factory_qubits: 100
+		magic_state_factory_cycles: 10
+	}
+	m_lo := PhysicalModel{
+		scheme:                     .surface_code_planar
+		physical_error_rate:        p_lo
+		threshold_error_rate:       0.5
+		cycle_time_ns:              1000
+		prefactor:                  1.0
+		magic_state_factory_qubits: 100
+		magic_state_factory_cycles: 10
+	}
+	mut est_hi := estimate_resources(mono_logical, mono_budget, m_hi, &a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		est_hi.destroy()
+	}
+	mut est_lo := estimate_resources(mono_logical, mono_budget, m_lo, &a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		est_lo.destroy()
+	}
+	assert est_hi.code_distance == 3
+	assert est_lo.code_distance == 3
+
+	// Adv Round-3 M1: Exact dyadic equality at d=3 (1 * 1 * 3 * (225/4096) * ((1/1024)/(15/1024))^2 == 3/4096)
+	// must select d=3 via exact cross-multiplied dyadic comparison (not d=5 from 1/15 division rounding).
+	mut est_eq := estimate_resources(LogicalResources{
+		logical_qubits: 1
+		total_depth:    1
+	}, ErrorBudget{
+		total:     0.01
+		logical:   3.0 / 4096.0
+		t_states:  1e-4
+		rotations: 1e-4
+	}, PhysicalModel{
+		scheme:                     .surface_code_planar
+		physical_error_rate:        1.0 / 1024.0
+		threshold_error_rate:       15.0 / 1024.0
+		cycle_time_ns:              1000
+		prefactor:                  225.0 / 4096.0
+		magic_state_factory_qubits: 100
+		magic_state_factory_cycles: 10
+	}, &a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		est_eq.destroy()
+	}
+	assert est_eq.code_distance == 3
+
+	// Adv Round-3 M2 + Round-4 M1: Exact integer limb conversion before ceiling for >53-bit
+	// and near-max_u64 rotation synthesis counts (including sh == 2^64 with negative sl).
+	rf_big := f64((u64(1) << 52) + 3)
+	assert exact_per_rot_t_states(1, 0.125, rf_big) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == u64(13510798882111497)
+	assert exact_per_rot_t_states(1, 0.125, 6148914691236516864.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == u64(18446744073709550592)
+	assert dd_ceil_to_u64(18446744073709551616.0, -1.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == max_u64
+	if _ := dd_ceil_to_u64(18446744073709551616.0, -0.5) {
+		assert false, 'ceil(2^64 - 0.5) == 2^64 must fail with err_limit_exceeded'
+	} else {
+		expect_err_code(err, err_limit_exceeded)
+	}
+	if _ := dd_ceil_to_u64(18446744073709551616.0, 0.0) {
+		assert false, '2^64 must fail with err_limit_exceeded'
+	} else {
+		expect_err_code(err, err_limit_exceeded)
+	}
+	// Rev Round-4 L2: negative low-limb correction and differing top-bit path in big_le_shifted.
+	assert dd_ceil_to_u64(f64(u64(1) << 54), -3.0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	} == (u64(1) << 54) - 3
+	mut b_small := big_from_u64(3)
+	mut b_large := big_from_u64(100)
+	defer {
+		unsafe {
+			b_small.free()
+			b_large.free()
+		}
+	}
+	assert big_le_shifted(b_small, 0, b_large, 0)
+	assert !big_le_shifted(b_large, 0, b_small, 0)
+}

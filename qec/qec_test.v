@@ -65,6 +65,45 @@ fn ext_decode_cb(self voidptr, spec &CodeSpec, sector ErrorSector, syndrome &sta
 			iterations: 0
 		}
 	}
+	if st.fail_mode == 8 && syndrome.weight() == 0 {
+		scratch.destroy()
+		return DecodeReply{
+			status:     .converged
+			iterations: 0
+		}
+	}
+	if st.fail_mode == 9 && syndrome.weight() > 0 {
+		scratch.destroy()
+		return DecodeReply{
+			status:     .converged
+			iterations: 1
+		}
+	}
+	if st.fail_mode == 10 && syndrome.weight() == 0 {
+		scratch.destroy()
+		scratch = bitset.new_bit_set(spec.num_data_qubits() + 2)!
+		return DecodeReply{
+			status:     .converged
+			iterations: 0
+		}
+	}
+	if st.fail_mode == 11 && syndrome.weight() > 0 {
+		scratch.destroy()
+		scratch = bitset.new_bit_set(spec.num_data_qubits() + 2)!
+		return DecodeReply{
+			status:     .converged
+			iterations: 1
+		}
+	}
+	if st.fail_mode == 12 && syndrome.weight() == 0 && st.calls > 1 {
+		for i in 0 .. spec.num_data_qubits() {
+			scratch.set(i)!
+		}
+		return DecodeReply{
+			status:     .converged
+			iterations: 1
+		}
+	}
 	if syndrome.weight() == 0 {
 		return DecodeReply{
 			status:     .converged
@@ -633,4 +672,152 @@ fn test_external_provider_non_converged_and_zero_syndrome_logical() ! {
 	assert out.correction_weight == 0
 	assert out.logical_flip == false
 	assert dst.count() == 0
+}
+
+fn test_hardening_external_provider_corrupted_scratch() ! {
+	mut rep := new_repetition_code(3)!
+	defer {
+		rep.destroy()
+	}
+
+	// BUG-10a: External provider destroying scratch during smoke-check must fail with err_unreviewed_provider.
+	mut st_destroy_smoke := ExtProviderState{
+		fail_mode: 8
+	}
+	if _ := new_decoder(&rep, DecoderConfig{
+		kind:             .external_provider
+		sector:           .bit_flip_x
+		max_iterations:   8
+		max_shots:        100
+		confidence_level: 0.95
+		ci_method:        .wilson
+		provider:         DecoderProviderRef{
+			self:                  voidptr(&st_destroy_smoke)
+			name:                  'ext-destroy-smoke'
+			version:               '1.0'
+			caller_attests_review: true
+			decode_fn:             ext_decode_cb
+		}
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_unreviewed_provider
+		errors.destroy_error(err)
+	}
+
+	// BUG-10b: External provider resizing scratch during smoke-check must fail with err_unreviewed_provider.
+	mut st_resize_smoke := ExtProviderState{
+		fail_mode: 10
+	}
+	if _ := new_decoder(&rep, DecoderConfig{
+		kind:             .external_provider
+		sector:           .bit_flip_x
+		max_iterations:   8
+		max_shots:        100
+		confidence_level: 0.95
+		ci_method:        .wilson
+		provider:         DecoderProviderRef{
+			self:                  voidptr(&st_resize_smoke)
+			name:                  'ext-resize-smoke'
+			version:               '1.0'
+			caller_attests_review: true
+			decode_fn:             ext_decode_cb
+		}
+	})
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_unreviewed_provider
+		errors.destroy_error(err)
+	}
+
+	// BUG-10c: External provider destroying scratch during decode must fail with err_provider_failed leaving dst untouched.
+	mut st_destroy_dec := ExtProviderState{
+		fail_mode: 9
+	}
+	mut dec := new_decoder(&rep, DecoderConfig{
+		kind:             .external_provider
+		sector:           .bit_flip_x
+		max_iterations:   8
+		max_shots:        100
+		confidence_level: 0.95
+		ci_method:        .wilson
+		provider:         DecoderProviderRef{
+			self:                  voidptr(&st_destroy_dec)
+			name:                  'ext-destroy-dec'
+			version:               '1.0'
+			caller_attests_review: true
+			decode_fn:             ext_decode_cb
+		}
+	})!
+	defer {
+		dec.destroy()
+	}
+	mut err_bs := bitset.new_bit_set(3)!
+	defer {
+		err_bs.destroy()
+	}
+	err_bs.set(1)!
+	mut syn := rep.compute_syndrome(&err_bs, .bit_flip_x)!
+	defer {
+		syn.destroy()
+	}
+	mut dst := bitset.new_bit_set(3)!
+	defer {
+		dst.destroy()
+	}
+	dst.set(2)!
+	if _ := dec.decode(&syn, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_provider_failed
+		errors.destroy_error(err)
+	}
+	assert dst.count() == 1 && bit_is_set(&dst, 2)
+
+	// Rev L4: External provider resizing scratch during decode must fail with err_provider_failed leaving dst untouched.
+	st_destroy_dec.fail_mode = 11
+	if _ := dec.decode(&syn, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_provider_failed
+		errors.destroy_error(err)
+	}
+	assert dst.count() == 1 && bit_is_set(&dst, 2)
+
+	// Adv L1: Stateful external provider passing smoke-check then returning logical operator
+	// on zero syndrome during decode must fail with err_provider_failed leaving dst untouched.
+	mut st_stateful := ExtProviderState{
+		fail_mode: 12
+	}
+	mut dec_sf := new_decoder(&rep, DecoderConfig{
+		kind:             .external_provider
+		sector:           .bit_flip_x
+		max_iterations:   8
+		max_shots:        100
+		confidence_level: 0.95
+		ci_method:        .wilson
+		provider:         DecoderProviderRef{
+			self:                  voidptr(&st_stateful)
+			name:                  'ext-stateful-zero'
+			version:               '1.0'
+			caller_attests_review: true
+			decode_fn:             ext_decode_cb
+		}
+	})!
+	defer {
+		dec_sf.destroy()
+	}
+	mut zero_syn := stabilizer.new_syndrome(2)!
+	defer {
+		zero_syn.destroy()
+	}
+	if _ := dec_sf.decode(&zero_syn, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_provider_failed
+		errors.destroy_error(err)
+	}
+	assert dst.count() == 1 && bit_is_set(&dst, 2)
 }
