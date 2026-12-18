@@ -33,3 +33,7 @@
 - Implement `quantum.qec` Repetition $[[d, 1, d]]$ and full two-sector CSS Steane $[[7, 1, 3]]$ `CodeSpec`, validated built-in decoders and isolated-scratch external `DecoderProviderRef` adapters (`DecodeReply`), and `LogicalErrorRate` benchmarking with CI, latency, and throughput.
 - Implement `quantum.provider` remote backend adapter with validated HTTPS/TLS and HTTP policy forwarding (`ProviderCallEnv`), `security.secrets.SecretBytes` credential isolation, `base.context` cancellation/deadlines, canonical-payload idempotent submission, `base.resources.Quota` shot/cost budgets with uncertain-outcome reservation retention, terminal-sticky status/best-effort cancel, and payload-CRC32C-checked `JobResult`.
 - Verify all 9 modules with 18 native unit/law test suites, `examples/basic`, 9 owner-approved DRIFT 0.3 contracts (99 cases, 396 contract mutants killed), 0 LSan leaks under `-gc none`, 0 `vlint` diagnostics across 72 rules, and Windows cross-check.
+
+## [Unreleased]
+
+- **CI (`v_deps`):** sync pinned dependency refs to v0.2.2 (storage), v0.4.2 (bench), v0.4.0 (inspect).
