@@ -1,16 +1,13 @@
 # Evidence & Reproducibility — `radoxv/quantum`
 
-- `tools/drift/run-drift.sh` allocates a fresh `.drift-work/run.<timestamp>.<pid>`
-  directory per run retaining resolved views, JSONL proof shards, mutant plans,
-  mutation shards, compiler version, project commit SHA, and exit code. Never
-  mix shards across runs.
-- `make drift-gate` runs fresh bridge tests under `-W -gc none` into `.build/`
-  after verifying `tools/drift/bridges/drift_v/PROVENANCE.sha256` and evaluates
-  `drift gate --explain` over both behavior events and contract mutants.
-- Provider credentials in `quantum.provider` are isolated in
-  `security.secrets.SecretBytes` and never emitted into logs, diagnostics, or
-  retained evidence.
-- Local pilot runs (`bash tools/drift/run-drift.sh pilot`) and explicit release
-  gates (`bash tools/drift/run-drift.sh release`) do not substitute for
-  independent CI and release-tag provenance verification. Missing evidence is
-  always a blocker, never a waiver.
+## Local & CI Evidence
+
+- `tools/drift/run-drift.sh` allocates a fresh `.drift-work/run.*` directory per invocation with resolved contract views, observation shards, toolchain metadata, commit SHA, and exit status.
+- Never mix or reuse stale shards across commits or fabricate observations.
+- Verify vendored bridge integrity via `make bridge-provenance` (`sha256sum -c tools/drift/bridges/drift_v/PROVENANCE.sha256`).
+- Run the repository verification targets (`make check` or individual `make` gates) and attach the current HEAD output to PRs and release handoffs.
+
+## Claim Integrity
+
+- Passing checks prove only the exercised cases, fixtures, and platforms; missing evidence is a blocker, not a waiver.
+- Release closeout and scoped completion claims should be verified against current HEAD Git, CI, and DRIFT receipts (for example with [Assertide](https://github.com/rad-ox/assertide), which carries no approval authority).
