@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 0.2.2
+
 - Avoid heap staging for circuit encoders and exercise independent circuit construction under ThreadSanitizer.
 
 ## 0.2.1
