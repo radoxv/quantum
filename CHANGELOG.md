@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add a fail-closed Linux CI gate requiring 65% line coverage in each executable library source file.
+
 ## 0.2.2
 
 - Avoid heap staging for circuit encoders and exercise independent circuit construction under ThreadSanitizer.
