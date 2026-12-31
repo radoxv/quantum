@@ -564,6 +564,15 @@ fn test_atomic_writers_and_qir_manifest_json() {
 	} else {
 		expect_err(err, err_limit_exceeded)
 	}
+	c.measure_in_basis(q0, c0, .x) or { panic(err) }
+	if _ := write_qasm_into(&c, .openqasm_3, mut big_dst, lim) {
+		assert false
+	} else {
+		expect_err(err, err_unsupported_feature)
+	}
+	for b in big_dst {
+		assert b == u8(0xa5)
+	}
 }
 
 fn test_qasm_parser_growth_and_dialect_strictness() {

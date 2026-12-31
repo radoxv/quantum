@@ -2,6 +2,58 @@ module quantum
 
 import base.errors
 import math
+import sync.stdatomic
+import time
+
+struct CircuitStart {
+mut:
+	ready u64
+}
+
+fn build_test_circuit(reverse bool) !u64 {
+	mut c := new_circuit(2, 0, preset_circuit_limits(2, 4)!)!
+	defer {
+		c.destroy()
+	}
+	q0 := c.qubit(if reverse { 1 } else { 0 })!
+	q1 := c.qubit(if reverse { 0 } else { 1 })!
+	c.h(q0)!
+	c.cx(q0, q1)!
+	op := c.op_at(1)!
+	if c.depth()! != 2 || op.kind != .cx || op.q0 != if reverse { 1 } else { 0 } {
+		return 0
+	}
+	return c.id()
+}
+
+fn concurrent_circuits(start &CircuitStart, reverse bool) u64 {
+	stdatomic.add_u64(&start.ready, 1)
+	for stdatomic.load_u64(&start.ready) != 2 {
+		time.sleep(time.microsecond)
+	}
+	mut last := u64(0)
+	for _ in 0 .. 64 {
+		id := build_test_circuit(reverse) or {
+			errors.destroy_error(err)
+			return 0
+		}
+		if id <= last {
+			return 0
+		}
+		last = id
+	}
+	return last
+}
+
+fn test_concurrent_circuit_builds_use_independent_storage() {
+	start := &CircuitStart{}
+	a := spawn concurrent_circuits(start, false)
+	b := spawn concurrent_circuits(start, true)
+	id_a := a.wait()
+	id_b := b.wait()
+	unsafe { free(start) }
+	assert id_a > 0 && id_b > 0 && id_a != id_b
+}
 
 fn expect_err_code(err IError, expected_code int) {
 	code := errors.code_of(err)
