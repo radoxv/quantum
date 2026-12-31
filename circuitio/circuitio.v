@@ -402,17 +402,31 @@ pub fn (mut r ParseResult) destroy() {
 	r = ParseResult{}
 }
 
-// --- Zero-alloc ASCII formatting helpers for QASM output ---
+enum QasmOutputMode {
+	count
+	fixed
+	grow
+}
 
-fn ensure_qasm_cap(mut buf []u8, extra int, max_bytes int) ! {
-	if extra < 0 || extra > max_bytes - buf.len {
+struct QasmOutput {
+	mode QasmOutputMode
+mut:
+	buf []u8
+	len int
+}
+
+fn (mut out QasmOutput) reserve(extra int, max_bytes int) ! {
+	if extra < 0 || extra > max_bytes - out.len {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'output exceeds max_output_bytes')
 	}
-	need := buf.len + extra
-	if need <= buf.cap {
+	need := out.len + extra
+	if out.mode == .fixed && need > out.buf.len {
+		return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer too small')
+	}
+	if out.mode != .grow || need <= out.buf.cap {
 		return
 	}
-	mut new_cap := if buf.cap == 0 { initial_qasm_buf_cap } else { buf.cap }
+	mut new_cap := if out.buf.cap == 0 { initial_qasm_buf_cap } else { out.buf.cap }
 	for new_cap < need {
 		if new_cap > max_bytes / 2 {
 			new_cap = max_bytes
@@ -427,28 +441,42 @@ fn ensure_qasm_cap(mut buf []u8, extra int, max_bytes int) ! {
 	unsafe {
 		next_buf.flags.set(.noslices)
 	}
-	for i in 0 .. buf.len {
-		next_buf << buf[i]
+	for i in 0 .. out.len {
+		next_buf << out.buf[i]
 	}
 	unsafe {
-		buf.free()
-		buf = next_buf
+		out.buf.free()
+		out.buf = next_buf
 	}
 }
 
-fn append_byte(mut buf []u8, b u8, max_bytes int) ! {
-	ensure_qasm_cap(mut buf, 1, max_bytes)!
-	buf << b
+@[inline]
+fn (mut out QasmOutput) put(b u8) {
+	match out.mode {
+		.count {}
+		.fixed { out.buf[out.len] = b }
+		.grow { out.buf << b }
+	}
+	out.len++
 }
 
-fn append_str(mut buf []u8, s string, max_bytes int) ! {
-	ensure_qasm_cap(mut buf, s.len, max_bytes)!
+fn append_byte(mut buf QasmOutput, b u8, max_bytes int) ! {
+	buf.reserve(1, max_bytes)!
+	buf.put(b)
+}
+
+fn append_str(mut buf QasmOutput, s string, max_bytes int) ! {
+	buf.reserve(s.len, max_bytes)!
+	if buf.mode == .count {
+		buf.len += s.len
+		return
+	}
 	for i in 0 .. s.len {
-		buf << s[i]
+		buf.put(s[i])
 	}
 }
 
-fn append_int(mut buf []u8, val int, max_bytes int) ! {
+fn append_int(mut buf QasmOutput, val int, max_bytes int) ! {
 	v := i64(val)
 	mut uv := u64(0)
 	if v < 0 {
@@ -468,13 +496,13 @@ fn append_int(mut buf []u8, val int, max_bytes int) ! {
 		n++
 		uv /= 10
 	}
-	ensure_qasm_cap(mut buf, n, max_bytes)!
+	buf.reserve(n, max_bytes)!
 	for i := n - 1; i >= 0; i-- {
-		buf << tmp[i]
+		buf.put(tmp[i])
 	}
 }
 
-fn append_f64(mut buf []u8, val f64, max_bytes int) ! {
+fn append_f64(mut buf QasmOutput, val f64, max_bytes int) ! {
 	if !math.is_finite(val) {
 		return errors.new_literal(err_semantic_invalid, .invalid_input, 'non-finite gate parameter')
 	}
@@ -486,19 +514,19 @@ fn append_f64(mut buf []u8, val f64, max_bytes int) ! {
 	append_str(mut buf, s, max_bytes)!
 }
 
-fn append_qarg(mut buf []u8, idx int, max_bytes int) ! {
+fn append_qarg(mut buf QasmOutput, idx int, max_bytes int) ! {
 	append_str(mut buf, 'q[', max_bytes)!
 	append_int(mut buf, idx, max_bytes)!
 	append_byte(mut buf, `]`, max_bytes)!
 }
 
-fn append_carg(mut buf []u8, idx int, max_bytes int) ! {
+fn append_carg(mut buf QasmOutput, idx int, max_bytes int) ! {
 	append_str(mut buf, 'c[', max_bytes)!
 	append_int(mut buf, idx, max_bytes)!
 	append_byte(mut buf, `]`, max_bytes)!
 }
 
-fn encode_qasm_into_buf(c &quantum.Circuit, profile FormatProfile, limits IoLimits, mut buf []u8) ! {
+fn encode_qasm_into_buf(c &quantum.Circuit, profile FormatProfile, limits IoLimits, mut buf QasmOutput) ! {
 	if profile != .openqasm_2 && profile != .openqasm_3 {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'profile must be openqasm_2 or openqasm_3')
 	}
@@ -614,30 +642,18 @@ fn encode_qasm_into_buf(c &quantum.Circuit, profile FormatProfile, limits IoLimi
 // write_qasm_into formats c into caller-provided dst in OpenQASM 2.0 or 3.0.
 // Error-atomic: dst is left untouched if validation fails or dst.len is too small.
 pub fn write_qasm_into(c &quantum.Circuit, profile FormatProfile, mut dst []u8, limits IoLimits) !int {
-	if profile != .openqasm_2 && profile != .openqasm_3 {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'profile must be openqasm_2 or openqasm_3')
-	}
-	limits.validate()!
-	init_cap := if limits.max_output_bytes < initial_qasm_buf_cap {
-		limits.max_output_bytes
-	} else {
-		initial_qasm_buf_cap
-	}
-	mut staged := []u8{cap: init_cap}
-	unsafe {
-		staged.flags.set(.noslices)
-	}
-	defer {
-		unsafe { staged.free() }
-	}
-	encode_qasm_into_buf(c, profile, limits, mut staged)!
-	if dst.len < staged.len {
+	mut measured := QasmOutput{ mode: .count }
+	encode_qasm_into_buf(c, profile, limits, mut measured)!
+	if dst.len < measured.len {
 		return errors.new_literal(err_buffer_too_small, .invalid_input, 'destination buffer too small')
 	}
-	for i in 0 .. staged.len {
-		dst[i] = staged[i]
+	// With the same immutable circuit and limits, the preflight covers all errors.
+	mut output := QasmOutput{
+		mode: .fixed
+		buf:  dst
 	}
-	return staged.len
+	encode_qasm_into_buf(c, profile, limits, mut output)!
+	return output.len
 }
 
 // to_qasm formats c into a newly allocated OpenQASM string (caller frees under -gc none).
@@ -651,15 +667,18 @@ pub fn to_qasm(c &quantum.Circuit, profile FormatProfile, limits IoLimits) !stri
 	} else {
 		initial_qasm_buf_cap
 	}
-	mut staged := []u8{cap: init_cap}
+	mut output := QasmOutput{
+		mode: .grow
+		buf:  []u8{cap: init_cap}
+	}
 	unsafe {
-		staged.flags.set(.noslices)
+		output.buf.flags.set(.noslices)
 	}
 	defer {
-		unsafe { staged.free() }
+		unsafe { output.buf.free() }
 	}
-	encode_qasm_into_buf(c, profile, limits, mut staged)!
-	return staged.bytestr()
+	encode_qasm_into_buf(c, profile, limits, mut output)!
+	return output.buf.bytestr()
 }
 
 // --- OpenQASM 2.0 / 3.0 Parser ---
@@ -1743,13 +1762,8 @@ pub fn write_qir_manifest_json_into(c &quantum.Circuit, profile QirProfile, mut 
 	} else {
 		max_qir_manifest_staged_bytes
 	}
-	mut staged := []u8{len: staged_len}
-	unsafe {
-		staged.flags.set(.noslices)
-	}
-	defer {
-		unsafe { staged.free() }
-	}
+	mut storage := [max_qir_manifest_staged_bytes]u8{}
+	mut staged := unsafe { (&storage[0]).vbytes(staged_len) }
 	jlim := json.JsonLimits{
 		max_bytes:        u64(staged_len)
 		max_depth:        8

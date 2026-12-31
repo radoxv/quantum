@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Avoid heap staging for circuit encoders and exercise independent circuit construction under ThreadSanitizer.
+
 ## 0.2.1
 - Harden `quantum.circuitio`: validate register identifier syntax and profile-specific OpenQASM 2.0/3.0 reserved keywords in `add_reg`, reject embedded NUL, ASCII control bytes, and bare carriage returns (`\r`) with exact source-located diagnostics, replace upfront `max_output_bytes` allocations in `write_qasm_into`/`to_qasm`/`write_qir_manifest_json_into` with bounded geometric staging, enforce `IoLimits.circuit_limits` prior to QIR manifest evaluation, and avoid $O(n_{\text{qubits}})$ scratch allocation in `QirProfile.check_circuit` for wide circuits.
 - Harden `quantum.compile`: remap operations through `initial_layout` when compilation pipelines omit `.route_swaps` to preserve unitary equivalence under `(initial_layout, final_layout)`, fix `.y` gate basis lowering priority (`RY` / `U3` / `X·Z` / general `S`/`Sdg` conjugation), preserve unitary equivalence on large rotation angles (`|angle| > 1e3`) by emitting separate `RZ(angle); RZ(pi)` ops, and fix `-gc none` cleanup of `ops`/`init_layout`/`cur_layout` on `after_cost` failure.
